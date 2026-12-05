@@ -855,14 +855,19 @@ typedef struct work_resources {
 enum { DYN_CULL = 1, DYN_DEPTH = 2, DYN_BIAS = 4, DYN_STENCIL = 8, DYN_ALL = 15 };
 static uint32_t g_dyn_state;
 
+/* occlusion queries per batch; a full pool ends the batch (draw_with_retry) */
+#define OCCLUSION_QUERIES 4096u
+
 typedef struct vk_pipelines {
     struct {uint64_t key;VkPipeline pipe;} geometry_cache[128];
     uint32_t geometry_cache_count;
-    VkQueryPool occlusion_pool;
+    VkQueryPool occlusion_pool; /* created at the guest's first dump */
     uint32_t occlusion_count;
-    uint64_t occlusion_hash[1024],occlusion_flip[1024],occlusion_ps[1024];
-    uint32_t occlusion_depth[1024];
+    uint64_t occlusion_hash[OCCLUSION_QUERIES],occlusion_flip[OCCLUSION_QUERIES],occlusion_ps[OCCLUSION_QUERIES];
+    uint64_t occlusion_values[OCCLUSION_QUERIES];
+    uint32_t occlusion_depth[OCCLUSION_QUERIES];
     uint64_t occlusion_total;
+    bool occlusion_allowed; /* precise queries supported and PS5C_GPU_OCCLUSION is not 0 */
     bool occlusion_failed;
     bool occlusion_scope; /* count only after the guest's first dump */
     struct bvh_replay_state *bvh_replay; /* transaction-local image backups */
@@ -1703,13 +1708,12 @@ bool vk_pipeline_init(renderer *r) {
         if(!P->overlap_ready)work_resources_destroy(r,&P->work_slots[1]);
         LOG_I(GPU,"work overlap: %s",P->overlap_ready?"two immutable resource slots":"unavailable, serial fallback");
     }
+    /* PS5C_GPU_OCCLUSION=1: real occlusion results (PIXEL_PIPE_STAT_DUMP),
+     * the query pool made at the guest's first dump, so games that never ask
+     * keep work overlap. Otherwise the command processor answers every dump
+     * as visible (gpu_cp.c). */
     const char *occlusion=getenv("PS5C_GPU_OCCLUSION");
-    if(occlusion && !strcmp(occlusion,"1") && r->features.occlusionQueryPrecise) {
-        VkQueryPoolCreateInfo qi={.sType=VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
-            .queryType=VK_QUERY_TYPE_OCCLUSION,.queryCount=1024};
-        if(vkCreateQueryPool(r->device,&qi,NULL,&P->occlusion_pool)==VK_SUCCESS)
-            LOG_I(GPU,"occlusion: precise GPU samples, synchronous cumulative dumps (experimental)");
-    }
+    P->occlusion_allowed=r->features.occlusionQueryPrecise && occlusion && !strcmp(occlusion,"1");
     prof_init(r);
     prefetch_init(r);
     batch_clock_init(r);
@@ -2436,9 +2440,9 @@ static void staging_put(renderer *r, vk_pipelines *P, vk_buffer *b) {
 static void occlusion_collect(renderer *r) {
     vk_pipelines *P=r->pipes;
     if(!P->occlusion_count)return;
-    uint64_t values[1024];
+    uint64_t *values=P->occlusion_values;
     VkResult result=vkGetQueryPoolResults(r->device,P->occlusion_pool,0,P->occlusion_count,
-        sizeof(values),values,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT);
+        sizeof(P->occlusion_values),values,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT);
     if(result==VK_SUCCESS)for(uint32_t i=0;i<P->occlusion_count;i++)
         P->occlusion_total=(P->occlusion_total+values[i])&INT64_MAX;
     if(result==VK_SUCCESS) {
@@ -2496,7 +2500,7 @@ void vk_work_begin(renderer *r) {
     P->work=&P->work_slots[r->work_index];
     P->cross_slot=false;
     occlusion_collect(r);
-    if(P->occlusion_pool)vkCmdResetQueryPool(r->cmd,P->occlusion_pool,0,1024);
+    if(P->occlusion_pool)vkCmdResetQueryPool(r->cmd,P->occlusion_pool,0,OCCLUSION_QUERIES);
     /* the batch this slot ran before has completed; the other slot's (submitted
      * after it) stays pending unless it has completed as well */
     if(rotated && (P->wb_count || P->held_count) && !vk_work_slot_done(r,r->work_index^1)) {
@@ -2770,7 +2774,7 @@ bool vk_guest_access_begin(renderer *r) {
 }
 
 void vk_guest_access_end(renderer *r) {
-    /* Finish reads from guest pointers while their mappings are pinned. */
+    /* Finish asynchronous reads before releasing their guest mappings. */
     copy_pool_drain_now();
     if (g_stats_on > 0 && r->guest_access.pinned && g_pin_since) {
         uint64_t held = pal_time_ns() - g_pin_since;
@@ -3139,8 +3143,7 @@ static VkBuffer readonly_snapshot(renderer *r, guest_addr addr, uint64_t size, V
 }
 
 /* Set around the copies of a draw's buffers that helper threads may make (vk_copy_pool.h). */
-static bool g_copy_defer;
-static bool g_copy_queued;
+static bool g_copy_defer, g_copy_queued;
 
 /* Every copy helper threads still make is complete (before a submit). */
 void vk_copy_pool_drain(void) { copy_pool_drain_now(); }
@@ -3154,10 +3157,9 @@ static bool arena_copy_guest(renderer *r, guest_addr addr, uint64_t size, VkDevi
     uint8_t *dst = (uint8_t *)arena_ptr(r, *offset);
     memset(dst + size, 0, alloc - size);
     const void *src = guest_host(r, addr, size);
-    g_copy_queued = false;
-    if (src && g_copy_defer && copy_pool_push(r, dst, (const uint8_t *)src, (size_t)size)) {
-        g_copy_queued = true;
-    } else if (src) {
+    g_copy_queued = src && g_copy_defer && copy_pool_push(r, dst, src, (size_t)size);
+    if (g_copy_queued) return true;
+    if (src) {
         memcpy(dst, src, size);
     } else {
         for (uint64_t o = 0; o < size; o += 4096) {
@@ -6360,7 +6362,8 @@ static vk_image *texture(renderer *r, const uint32_t *t) {
         P->work->upload_count++;
         if (standard3) vk_std_3d_unpack(src3, staging->mapped, &layout3, we, he, d);
         else for (uint32_t z = 0; z < d; z++)
-            untile(src3 + slice3 * z, (uint8_t *)staging->mapped + size3 * z, sw_mode, we, he, bpe, 0, 0);
+            untile_layer(src3 + slice3 * z, (uint8_t *)staging->mapped + size3 * z, sw_mode, we, he, bpe, 0, 0,
+                         g_gcn ? 0 : std_slice_xor(sw_mode, z));
         if (packed3) vk_packed_expand(fmt, staging->mapped, (uint64_t)we * he * d);
         end_pass(r);
         vk_barrier(r->cmd, img3, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -7785,7 +7788,8 @@ static bool stage_resources(renderer *r, stage_state *st, bind_list *bl, bool wr
                     nw->size = wsize;
                     nw->orig = writeback_original(P,wsize,&nw->orig_pooled);
                     if (!nw->orig) { P->writeback_oom = true; return false; }
-                    /* Merge against the exact snapshot uploaded to the GPU. */
+                    /* Compare against the exact snapshot the GPU receives, even
+                     * when the game writes the guest memory during preparation. */
                     copy_pool_drain_now();
                     memcpy(nw->orig, arena_ptr(r, off), wsize);
                     nw->check_lo = checking ? lo : 0;
@@ -9746,7 +9750,7 @@ static bool log_depth_on(void) {
 
 static void htile_written(vk_pipelines *P, guest_addr addr, uint64_t size, const char *how, uint64_t writer,
                           uint32_t may_clear_depth) {
-    log_memory_range(addr, size, how);
+    if (log_memory_range(addr, size, how) && writer) LOG_I(GPU, "  (writer %016llx)", (unsigned long long)writer);
     dcc_written(P, addr, size);
     for (uint32_t i = 0; !may_clear_depth && i < P->htile_count && log_depth_on(); i++) {
         static uint32_t logged;
@@ -11030,7 +11034,7 @@ static VK_DRAW_NOINLINE bool do_draw_impl(renderer *r, const gpu *g, const gpu_d
         geometry_total=(uint32_t)total;add_buffer(r,bl,geometry_off,bytes);
         vs->mesh_output_off=geometry_off;vs->mesh_output_groups=geometry_total;
     }
-    if(P->occlusion_pool && P->occlusion_count==1024)return draw_fail(__LINE__);
+    if(P->occlusion_pool && P->occlusion_count==OCCLUSION_QUERIES)return draw_fail(__LINE__);
     t_phase = stat_phase(t_phase); /* pipeline + resources */
     shared_image_layouts(bl);
     if (depth_read_only) {
@@ -12595,6 +12599,80 @@ static bool do_dispatch(renderer *r, stage_state *cs, uint32_t x, uint32_t y, ui
     if(slot>=PS5C_ARRAY_COUNT(P->cs_bl))free(bl);
     return ok;
 }
+/* A compute shader that only copies a buffer element by element (one typed load, one
+ * typed store of the same format, a few address instructions) over the memory of an
+ * image the GPU drew: that memory holds no picture (the image lives on the host), so the
+ * copy is made image to image as well, before the dispatch. Ys IX copies its finished
+ * frame into the VideoOut buffer this way, through a middle buffer, and showed black.
+ * PS5C_NO_BUFFER_IMAGE_COPY=1: not done. */
+static void buffer_copy_follows_image(renderer *r, const stage_state *cs) {
+    static int off = -1;
+    if (off < 0) off = getenv("PS5C_NO_BUFFER_IMAGE_COPY") != NULL;
+    const sh_program *p = cs->prog;
+    if (off || p->count > 8 || p->site_count < 2) return;
+    uint32_t loads = 0, stores = 0, valu = 0;
+    for (uint32_t i = 0; i < p->count; i++) {
+        const char *n = p->insts[i].name;
+        if (!strncmp(n, "buffer_load_format_", 19)) loads++;
+        else if (!strncmp(n, "buffer_store_format_", 20)) stores++;
+        else if (!strncmp(n, "v_", 2)) valu++;
+        else if (strncmp(n, "s_", 2)) return; /* any other memory access */
+    }
+    if (loads != 1 || stores != 1 || valu > 3) return;
+    const sh_site_value *ld = NULL, *st = NULL;
+    for (uint32_t i = 0; i < p->site_count; i++) {
+        const sh_site *site = p->sites + i;
+        if (site->kind == SH_SITE_SMEM) continue;
+        if (site->kind != SH_SITE_BUFFER) return;
+        const sh_site_value *v = cs->eval.site + i;
+        if (!v->valid || v->desc_unknown) return;
+        if (site->store) st = v;
+        else ld = v;
+    }
+    if (!ld || !st || (ld->desc[3] & 0x7FFFFu) != (st->desc[3] & 0x7FFFFu)) return; /* same element format */
+    guest_addr src_addr = (guest_addr)ld->desc[0] | ((guest_addr)(ld->desc[1] & 0xFFFF) << 32);
+    guest_addr dst_addr = (guest_addr)st->desc[0] | ((guest_addr)(st->desc[1] & 0xFFFF) << 32);
+    uint32_t ls = (ld->desc[1] >> 16) & 0x3FFF, ss = (st->desc[1] >> 16) & 0x3FFF;
+    uint64_t src_size = ls ? (uint64_t)ld->desc[2] * ls : ld->desc[2], dst_size = ss ? (uint64_t)st->desc[2] * ss : st->desc[2];
+    if (!src_addr || !dst_addr || src_addr == dst_addr || src_size != dst_size) return;
+    vk_image *src = NULL;
+    for (uint32_t i = 0; i < r->image_count; i++) {
+        vk_image *im = &r->images[i];
+        if (!im->image || !im->gpu_written || im->addr != src_addr || im->depth || im->layers != 1 || im->levels != 1 ||
+            im->aspect != VK_IMAGE_ASPECT_COLOR_BIT || im->ext_w)
+            continue;
+        uint64_t bytes = (uint64_t)im->width * im->height * vk_format_bytes(im->format);
+        if (!bytes || bytes > src_size || src_size > bytes * 2) continue; /* the surface, padded to its tiles */
+        if (!src || im->written_seq > src->written_seq) src = im;
+    }
+    if (!src) return;
+    static guest_addr last_dst;
+    static uint64_t last_seq;
+    if (last_dst == dst_addr && last_seq == src->written_seq) return; /* the same copy, split in two dispatches */
+    vk_image *dst = vk_image_get(r, dst_addr, src->width, src->height, src->format);
+    if (!dst || dst == src || vk_img_w(dst) != vk_img_w(src) || vk_img_h(dst) != vk_img_h(src)) return;
+    end_pass(r);
+    vk_barrier(r->cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    vk_barrier(r->cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkImageCopy c = {0};
+    c.srcSubresource.aspectMask = c.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    c.srcSubresource.layerCount = c.dstSubresource.layerCount = 1;
+    c.extent.width = vk_img_w(src);
+    c.extent.height = vk_img_h(src);
+    c.extent.depth = 1;
+    census_copy(src, 1);
+    vkCmdCopyImage(r->cmd, src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    src->last_use = dst->last_use = r->use_seq;
+    dst->gpu_written = true;
+    dst->written_seq = ++r->write_seq;
+    last_dst = dst_addr;
+    last_seq = src->written_seq;
+    static uint32_t logged;
+    if (logged++ < 8)
+        LOG_I(GPU, "buffer copy CS %016llx: image 0x%llx %ux%u copied to 0x%llx as well", (unsigned long long)p->hash,
+              (unsigned long long)src_addr, src->width, src->height, (unsigned long long)dst_addr);
+}
+
 static bool do_dispatch_impl(renderer *r,stage_state *cs,uint32_t x,uint32_t y,uint32_t z,bind_list *bl) {
     uint64_t resource_batch = r->use_seq;
     vk_pipelines *P = r->pipes;
@@ -12612,6 +12690,7 @@ static bool do_dispatch_impl(renderer *r,stage_state *cs,uint32_t x,uint32_t y,u
         for(uint32_t s=0;s<cs->prog->site_count;s++)unknown|=cs->prog->sites[s].kind==SH_SITE_BUFFER && cs->eval.site[s].desc_unknown;
         if(unknown && dynamic_dispatch(r,cs,x,y,z))return true;
     }
+    buffer_copy_follows_image(r, cs);
     { /* PS5C_LOG_CS=<program hash>[,...]: each dispatch of those, with its frame and resources (debugging aid) */
         static int have = -1;
         static uint64_t want[8];
@@ -13489,12 +13568,24 @@ dispatch_cleanup:
 /* Correctness-first implementation: a dump is a CPU-visible sample point.
  * Batching/deferred publication may replace the synchronous fence later. */
 bool renderer_sample_counter(renderer *r,uint64_t *value) {
-    if(!r || !r->pipes || !r->pipes->occlusion_pool)return false;
+    if(!r || !r->pipes || !r->pipes->occlusion_allowed)return false;
     if(!value)return !r->pipes->occlusion_failed;
     pal_mutex_lock(r->lock);
     vk_pipelines *P=r->pipes;
     if(r->recording){end_pass(r);sync_batch(r);}
-    vk_begin(r); /* collect completed queries before resetting this pool */
+    if(!P->occlusion_pool) { /* first dump: from here on draws are counted, without work overlap */
+        VkQueryPoolCreateInfo qi={.sType=VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+            .queryType=VK_QUERY_TYPE_OCCLUSION,.queryCount=OCCLUSION_QUERIES};
+        if(vkCreateQueryPool(r->device,&qi,NULL,&P->occlusion_pool)==VK_SUCCESS)
+            LOG_I(GPU,"occlusion: precise GPU samples, synchronous cumulative dumps (experimental)");
+        else {
+            P->occlusion_allowed=false;
+            LOG_W(GPU,"occlusion: no query pool, dumps stay unanswered");
+            pal_mutex_unlock(r->lock);
+            return false;
+        }
+    }
+    vk_begin(r); /* collect completed queries before resetting this pool (a new pool is reset here) */
     *value=P->occlusion_total;
     P->occlusion_scope=true;
     static unsigned logged;

@@ -21,6 +21,7 @@
 #include "hle/audio_mix.h"
 #include "hle/video_out.h"
 #include "gpu/renderer.h"
+#include "loader/module_set.h"
 #include "pal/pal.h"
 #include "pal/bundled_assets.h"
 
@@ -746,15 +747,43 @@ static void is_flip_pending(hle_call *c) {
     hle_ret_s32(c, pending);
 }
 
+/* A PS4 game (its executable imports libSceGnmDriver, the PS4 graphics driver) */
+static bool ps4_title(hle_call *c) {
+    static int known = -1;
+    if (known < 0) {
+        const loaded_module *m = c->rt && c->rt->ms ? module_set_main(c->rt->ms) : NULL;
+        int ps4 = 0;
+        for (uint32_t i = 0; m && i < m->img.import_lib_count; i++)
+            if (m->img.import_libs[i].name && !strcmp(m->img.import_libs[i].name, "libSceGnmDriver")) ps4 = 1;
+        known = ps4;
+    }
+    return known == 1;
+}
+
+/* PS4 SceVideoOutFlipStatus is 64 bytes: count, processTime, tsc, flipArg, submitTsc,
+ * reserved0, gcQueueNum, flipPendingNum, currentBuffer, reserved1. The PS5 one is 128:
+ * writing it whole into a PS4 game's 64-byte stack variable broke its stack guard
+ * (Jujutsu Kaisen Cursed Clash, GnmViewportThread). */
+#define VO_FLIP_STATUS_PS4_SIZE 64
+
 static void get_flip_status(hle_call *c) {
-    vo_flip_status *out = (vo_flip_status *)hle_mem(c, hle_arg_ptr(c, 1), sizeof(vo_flip_status));
+    bool ps4 = ps4_title(c);
+    size_t size = ps4 ? VO_FLIP_STATUS_PS4_SIZE : sizeof(vo_flip_status);
+    uint8_t *out = (uint8_t *)hle_mem(c, hle_arg_ptr(c, 1), size);
     if (!check_handle(c, 0) || !out) {
         hle_ret_s32(c, out ? VO_ERR_INVALID_HANDLE : VO_ERR_INVALID_ADDRESS);
         return;
     }
     pal_mutex_lock(g_vo.lock);
-    *out = g_vo.flip;
+    vo_flip_status s = g_vo.flip;
     pal_mutex_unlock(g_vo.lock);
+    if (ps4) {
+        s.reserved0 = s.process_time_counter;        /* tsc */
+        s.reserved1 = s.submit_process_time_counter; /* submitTsc */
+        s.process_time_counter = 0;                  /* reserved0 */
+        s.reserved2 = 0;
+    }
+    memcpy(out, &s, size);
     hle_ret_s32(c, 0);
 }
 

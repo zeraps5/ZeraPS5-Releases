@@ -652,7 +652,7 @@ static void submit_dcb(hle_call *c) {
  * transient resources until all work ahead of this ordered suspension has
  * been executed (renderer_suspend_point: the host GPU too when its results
  * are owed to guest memory). */
-static int32_t hle_agc_driver_suspend_point(hle_call *c, guest_addr addr, uint32_t dwords, guest_addr status_addr) {
+int32_t hle_agc_driver_suspend_point(hle_call *c, guest_addr addr, uint32_t dwords, guest_addr status_addr) {
     uint32_t *status = status_addr ? (uint32_t *)hle_mem(c, status_addr, 4) : NULL;
     if (status_addr && !status) return SCE_KERNEL_ERROR_EINVAL;
     /* A/B diagnostic for the former asynchronous return. */
@@ -700,7 +700,7 @@ static void submit_suspend_point(hle_call *c) {
 }
 
 /* int sceAgcDriverSubmitAcb(uint32_t queue, const packet *p) */
-static int32_t hle_agc_driver_submit_acb(hle_call *c, uint32_t queue, guest_addr addr, uint32_t dwords) {
+int32_t hle_agc_driver_submit_acb(hle_call *c, uint32_t queue, guest_addr addr, uint32_t dwords) {
     /* compute queues are numbered from COMPUTE_QUEUE_EVENT_BASE; the queue number is its event id */
     submit(c, addr, dwords, queue >= COMPUTE_QUEUE_EVENT_BASE ? (int32_t)queue : COMPUTE_QUEUE_EVENT_BASE + (int32_t)queue);
     return 0;
@@ -879,9 +879,10 @@ static uint32_t *packet_cursor(hle_call *c, uint32_t dwords, guest_addr cursor_a
     return dst;
 }
 
+uint32_t hle_agc_driver_flip_packet_dwords(void) { return GPU_FLIP_PACKET_DWORDS; }
 static void set_flip_packet_size(hle_call *c) { hle_ret_u32(c, GPU_FLIP_PACKET_DWORDS); }
 
-static int32_t hle_agc_driver_set_flip(hle_call *c, guest_addr cursor_addr, uint32_t dwords, uint32_t handle, uint32_t index,
+int32_t hle_agc_driver_set_flip(hle_call *c, guest_addr cursor_addr, uint32_t dwords, uint32_t handle, uint32_t index,
                                 uint32_t mode, uint64_t arg) {
     uint32_t *dst = dwords >= GPU_FLIP_PACKET_DWORDS ? packet_cursor(c, dwords, cursor_addr) : NULL;
     if (!dst) return SCE_KERNEL_ERROR_EINVAL;
@@ -901,9 +902,10 @@ static void set_flip(hle_call *c) {
                                            hle_arg_u32(c, 4), hle_arg_u32(c, 5), hle_arg(c, 6)));
 }
 
+uint32_t hle_agc_driver_wait_rendering_packet_dwords(void) { return GPU_WAIT_DISPLAY_PACKET_DWORDS; }
 static void wait_rendering_packet_size(hle_call *c) { hle_ret_u32(c, GPU_WAIT_DISPLAY_PACKET_DWORDS); }
 
-static int32_t hle_agc_driver_wait_until_safe_for_rendering(hle_call *c, guest_addr cursor_addr, uint32_t dwords,
+int32_t hle_agc_driver_wait_until_safe_for_rendering(hle_call *c, guest_addr cursor_addr, uint32_t dwords,
                                                      uint32_t handle, uint32_t index) {
     uint32_t *dst = dwords >= GPU_WAIT_DISPLAY_PACKET_DWORDS ? packet_cursor(c, dwords, cursor_addr) : NULL;
     if (!dst) return SCE_KERNEL_ERROR_EINVAL;
@@ -921,7 +923,7 @@ static void wait_until_safe_for_rendering(hle_call *c) {
 /* ---- Private services to libSceAgc ---- */
 
 /* int sceAgcDriverGetReservedDmemForAgc(void **addr, uint32_t *size) */
-static int32_t hle_agc_driver_reserved_dmem(hle_call *c, guest_addr *addr, uint32_t *size) {
+int32_t hle_agc_driver_reserved_dmem(hle_call *c, guest_addr *addr, uint32_t *size) {
     if (!gmem_is_mapped(c->mem, AGC_RESERVED_ADDR, AGC_RESERVED_SIZE)) {
         guest_addr at = 0;
         if (gmem_map(c->mem, AGC_RESERVED_ADDR, AGC_RESERVED_SIZE, GPROT_RW, GMAP_FIXED, "agc reserved", &at) !=
@@ -1268,6 +1270,120 @@ static void gnm_draw_index(hle_call *c) {
     gnm_space_close(c, &sp);
 }
 
+/* int sceGnmDrawIndexOffset(u32 *cmd, u32 dwords (9), u32 offset, u32 count, u32 flags):
+ * DRAW_INDEX_OFFSET_2 from the index buffer the command buffer set (INDEX_BASE) */
+static void gnm_draw_index_offset(hle_call *c) {
+    gnm_space sp;
+    if (!gnm_space_open(c, &sp) || sp.cap < 5) {
+        hle_ret_s32(c, SCE_KERNEL_ERROR_EINVAL);
+        return;
+    }
+    uint32_t count = hle_arg_u32(c, 3);
+    sp.p[sp.n++] = 0xC0033500u | (hle_arg_u32(c, 4) & 1u);
+    sp.p[sp.n++] = count;
+    sp.p[sp.n++] = hle_arg_u32(c, 2);
+    sp.p[sp.n++] = count;
+    sp.p[sp.n++] = 0;
+    gnm_space_close(c, &sp);
+}
+
+/* int sceGnmDrawIndirect(u32 *cmd, u32 dwords (9), u32 data_offset, u32 stage, u32 vertex_sgpr,
+ * u32 instance_sgpr, u32 flags): DRAW_INDIRECT with the arguments at data_offset past the
+ * SET_BASE address; the base vertex and instance go to the stage's user data SGPRs (0: none).
+ * Sonic X Shadow Generations (CUSA44422). */
+static void gnm_draw_indirect_packet(hle_call *c, bool indexed) {
+    static const uint32_t user_data[7] = {0, 0, 0x4C, 0, 0xCC, 0, 0x14C}; /* CS PS VS GS ES HS LS */
+    gnm_space sp;
+    uint32_t stage = hle_arg_u32(c, 3), vtx = hle_arg_u32(c, 4), inst = hle_arg_u32(c, 5);
+    if (!gnm_space_open(c, &sp) || sp.cap < 5 || stage >= 7 || vtx >= 0x10 || inst >= 0x10) {
+        hle_ret_s32(c, SCE_KERNEL_ERROR_EINVAL);
+        return;
+    }
+    sp.p[sp.n++] = (indexed ? 0xC0032500u : 0xC0032400u) | (hle_arg_u32(c, 6) & 1u);
+    sp.p[sp.n++] = hle_arg_u32(c, 2);
+    sp.p[sp.n++] = vtx ? vtx + user_data[stage] : 0;
+    sp.p[sp.n++] = inst ? inst + user_data[stage] : 0;
+    sp.p[sp.n++] = indexed ? 0 : 2; /* indices from the index buffer (DMA) / auto index */
+    gnm_space_close(c, &sp);
+}
+
+static void gnm_draw_indirect(hle_call *c) { gnm_draw_indirect_packet(c, false); }
+
+/* int sceGnmDrawIndexIndirect(u32 *cmd, u32 dwords (9), u32 data_offset, u32 stage, u32 vertex_sgpr,
+ * u32 instance_sgpr, u32 flags): DRAW_INDEX_INDIRECT, the same arguments with the index buffer
+ * set earlier (Jujutsu Kaisen Cursed Clash, CUSA35844) */
+static void gnm_draw_index_indirect(hle_call *c) { gnm_draw_indirect_packet(c, true); }
+
+/* int sceGnmComputeWaitOnAddress(u32 *cmd, u32 dwords, uintptr_t addr, u32 mask, u32 cmp_func,
+ * u32 ref): WAIT_REG_MEM on memory (a register below 0x10000) for a compute ring */
+static void gnm_compute_wait_on_address(hle_call *c) {
+    gnm_space sp;
+    uint64_t addr = hle_arg(c, 2);
+    if (!gnm_space_open(c, &sp) || sp.cap < 7) {
+        hle_ret_s32(c, SCE_KERNEL_ERROR_EINVAL);
+        return;
+    }
+    bool mem = addr > 0xFFFFu;
+    sp.p[sp.n++] = 0xC0053C02u; /* WAIT_REG_MEM, compute shader type */
+    sp.p[sp.n++] = (mem ? 1u << 4 : 0) | (hle_arg_u32(c, 4) & 7u);
+    sp.p[sp.n++] = (uint32_t)addr & (mem ? 0xFFFFFFFCu : 0xFFFFu);
+    sp.p[sp.n++] = (uint32_t)(addr >> 32);
+    sp.p[sp.n++] = hle_arg_u32(c, 5); /* reference */
+    sp.p[sp.n++] = hle_arg_u32(c, 3); /* mask */
+    sp.p[sp.n++] = 10;                /* poll interval */
+    gnm_space_close(c, &sp);
+}
+
+/* u64 sceGnmGetGpuCoreClockFrequency(void): the PS4's GPU runs at 800 MHz */
+static void gnm_get_gpu_core_clock_frequency(hle_call *c) { hle_ret_u64(c, 800000000ull); }
+
+/* int sceGnmDispatchDirect(u32 *cmd, u32 dwords (9), u32 x, u32 y, u32 z, u32 flags):
+ * DISPATCH_DIRECT, the initiator's compute enable plus the ordered append mode of flags */
+static void gnm_dispatch_direct(hle_call *c) {
+    gnm_space sp;
+    if (!gnm_space_open(c, &sp) || sp.cap < 5) {
+        hle_ret_s32(c, SCE_KERNEL_ERROR_EINVAL);
+        return;
+    }
+    sp.p[sp.n++] = 0xC0031502u; /* compute shader type */
+    sp.p[sp.n++] = hle_arg_u32(c, 2);
+    sp.p[sp.n++] = hle_arg_u32(c, 3);
+    sp.p[sp.n++] = hle_arg_u32(c, 4);
+    sp.p[sp.n++] = (hle_arg_u32(c, 5) & 0x18u) + 1u;
+    gnm_space_close(c, &sp);
+}
+
+/* int sceGnmSetEmbeddedVsShader(u32 *cmd, u32 dwords, u32 id, u32 modifier): libSceGnm's
+ * built-in vertex shader 0, a full-screen triangle from the vertex index with one texture
+ * coordinate (the GCN code shadPS4 uses), kept in guest memory 256-byte aligned */
+static void gnm_set_embedded_vs_shader(hle_call *c) {
+    static const uint32_t code[15] = {
+        0xBEEB0387u, 0x36020081u, 0x34020281u, 0x360000C2u, 0x4A0202C1u, 0x4A0000C1u, 0x7E020B01u, 0x7E000B00u,
+        0x7E040280u, 0x7E0602F2u, 0xF80008CFu, 0x03020001u, 0xF800020Fu, 0x03030303u, 0xBF810000u,
+    };
+    static guest_addr shader;
+    gnm_space sp;
+    if (hle_arg_u32(c, 2) != 0 || !gnm_space_open(c, &sp)) {
+        hle_ret_s32(c, SCE_KERNEL_ERROR_EINVAL);
+        return;
+    }
+    pal_mutex_lock(g_drv.lock);
+    if (!shader && gmem_map(c->mem, 0, 4096, GPROT_RW, 0, "Gnm embedded shaders", &shader) == PS5C_OK)
+        gmem_write(c->mem, shader, code, sizeof(code));
+    pal_mutex_unlock(g_drv.lock);
+    if (!shader) {
+        hle_ret_s32(c, SCE_KERNEL_ERROR_ENOMEM);
+        return;
+    }
+    const uint32_t pgm[4] = {(uint32_t)(shader >> 8), (uint32_t)(shader >> 40), 0xC0000u, 4u};
+    static const uint32_t zero = 0, pos_format = 4;
+    gnm_set_regs(&sp, 0x2C48u, pgm, 4);         /* SPI_SHADER_PGM_LO_VS .. RSRC2_VS */
+    gnm_set_regs(&sp, 0xA207u, &zero, 1);       /* PA_CL_VS_OUT_CNTL */
+    gnm_set_regs(&sp, 0xA1B1u, &zero, 1);       /* SPI_VS_OUT_CONFIG: one parameter */
+    gnm_set_regs(&sp, 0xA1C3u, &pos_format, 1); /* SPI_SHADER_POS_FORMAT: 4 components */
+    gnm_space_close(c, &sp);
+}
+
 static void gnm_nop_fill(hle_call *c) {
     uint32_t dwords = hle_arg_u32(c, 1);
     uint32_t *dst = dwords >= 2 && dwords <= 0x4000 ? (uint32_t *)hle_mem(c, hle_arg_ptr(c, 0), (uint64_t)dwords * 4) : NULL;
@@ -1398,6 +1514,13 @@ static const hle_export k_gnm_exports[] = {
     HLE_FUNC_ENTRY("libSceGnmDriver", "sceGnmUpdatePsShader350", gnm_set_ps_shader),
     HLE_FUNC_ENTRY("libSceGnmDriver", "sceGnmDrawIndexAuto", gnm_draw_index_auto),
     HLE_FUNC_ENTRY("libSceGnmDriver", "sceGnmDrawIndex", gnm_draw_index),
+    HLE_FUNC_ENTRY("libSceGnmDriver", "sceGnmDrawIndexOffset", gnm_draw_index_offset),
+    HLE_FUNC_ENTRY("libSceGnmDriver", "sceGnmDrawIndirect", gnm_draw_indirect),
+    HLE_FUNC_ENTRY("libSceGnmDriver", "sceGnmDrawIndexIndirect", gnm_draw_index_indirect),
+    HLE_FUNC_ENTRY("libSceGnmDriver", "sceGnmComputeWaitOnAddress", gnm_compute_wait_on_address),
+    HLE_FUNC_ENTRY("libSceGnmDriver", "sceGnmGetGpuCoreClockFrequency", gnm_get_gpu_core_clock_frequency),
+    HLE_FUNC_ENTRY("libSceGnmDriver", "sceGnmDispatchDirect", gnm_dispatch_direct),
+    HLE_FUNC_ENTRY("libSceGnmDriver", "sceGnmSetEmbeddedVsShader", gnm_set_embedded_vs_shader),
     HLE_FUNC_ENTRY("libSceGnmDriver", "sceGnmDrawInitDefaultHardwareState350", gnm_init_default_state),
     HLE_FUNC_ENTRY("libSceGnmDriver", "sceGnmDrawInitToDefaultContextState400", gnm_init_default_context400),
     /* the SDK 1.x/2.x names (Tearaway Unfolded, CUSA01607): same registers, or the fixed

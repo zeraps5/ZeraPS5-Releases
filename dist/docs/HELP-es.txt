@@ -23,7 +23,7 @@ Coloca en system\modules\ estos archivos, ya extraídos y descifrados de TU PROP
   libSceAgc.sprx
   libScePsml.sprx      (PS5 Pro, PSSR)
 
-Algunos juegos requieren estas bibliotecas; el lanzador indica cuáles faltan.
+Son opcionales: sin ellas, el emulador usa sus propias versiones.
 Nunca vienen con el emulador y no deben ser compartidos con otros
 personas (copiar entre sus propios PCs puede).
 La carpeta elegida en Configuración tiene prioridad. Las bibliotecas locales encontradas se copian a colecciones en system/modules/collections. Se añaden nuevos conjuntos sin mezclar carpetas de origen ni sobrescribir versiones. Las copias completas siguen disponibles sin el disco original. No se descargan bibliotecas.

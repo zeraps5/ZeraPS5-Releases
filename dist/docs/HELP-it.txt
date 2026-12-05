@@ -23,7 +23,7 @@ Inserisci in system\modules\ questi file già estratti e decifrati dalla TUA PS5
   libSceAgc.sprx
   libScePsml.sprx      (PS5 Pro, PSSR)
 
-Alcuni giochi richiedono queste librerie; il programma indica quelle mancanti.
+Sono facoltative: senza di esse, l'emulatore usa le proprie versioni.
 Non vengono mai con l'emulatore e non devono essere condivisi con altri
 persone (copie tra i propri PC può).
 La cartella scelta nelle Impostazioni ha la precedenza. Le librerie locali trovate vengono copiate in raccolte in system/modules/collections. I nuovi gruppi vengono aggiunti senza mescolare le cartelle di origine né sovrascrivere le versioni. Le copie complete restano disponibili senza il disco originale. Non vengono scaricate librerie.

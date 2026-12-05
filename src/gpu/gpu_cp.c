@@ -1382,6 +1382,27 @@ static void event_write_eop(gpu *g, const uint32_t *p, uint32_t len, int32_t que
     release(g, &rel, true);
 }
 
+/* PS4: the prepare-flip NOP that libSceGnmDriver leaves 64 dwords before the end of the
+ * last command buffer of a flip (dw1 the kind, dw2/dw3 a label address, dw4 its value). The
+ * console's driver turns it into an end-of-pipe event before the flip: PrepareFlipLabel
+ * writes the label, PrepareFlipInterrupt raises the graphics end-of-pipe interrupt (the
+ * sceGnmAddEqEvent 0x40 event), PrepareFlipInterruptLabel both (as shadPS4's
+ * PatchFlipRequest). Unreal's PS4 RHI waits on that interrupt to submit the next frame. */
+#define GNM_PREPARE_FLIP_LABEL 0x68750778u
+#define GNM_PREPARE_FLIP_INTERRUPT 0x68750780u
+#define GNM_PREPARE_FLIP_INTERRUPT_LABEL 0x68750781u
+static void gnm_prepare_flip(gpu *g, const uint32_t *p, int32_t queue_event) {
+    uint32_t kind = p[1];
+    if (kind != GNM_PREPARE_FLIP_LABEL && kind != GNM_PREPARE_FLIP_INTERRUPT && kind != GNM_PREPARE_FLIP_INTERRUPT_LABEL)
+        return;
+    bool label = kind != GNM_PREPARE_FLIP_INTERRUPT, irq = kind != GNM_PREPARE_FLIP_LABEL;
+    /* as an EVENT_WRITE_EOP: dw3 addr hi[15:0], int_sel[25:24], data_sel[31:29] (1: 32 bits) */
+    uint32_t eop[6] = {0, 0, label ? p[2] : 0,
+                       (label ? (p[3] & 0xFFFFu) | (1u << 29) : 0) | (irq ? 2u << 24 : 0),
+                       label ? p[4] : 0, 0};
+    event_write_eop(g, eop, 6, queue_event);
+}
+
 /* EVENT_WRITE_EOS (GCN, PS4 writeAtEndOfShader): dw1 event (CS_DONE, PS_DONE), dw2 addr lo,
  * dw3 addr hi[15:0] data_sel[31:29] (1 GDS contents, 2 the 32-bit dw4), dw4 data. The write
  * lands once the shaders before it are done, like an end-of-pipe label without interrupt. */
@@ -1796,6 +1817,7 @@ static void run_packets(gpu *g, guest_addr addr, uint32_t dwords, int32_t queue_
         }
         case IT_NOP:
             if (len >= 3 && p[1] == GPU_DRIVER_TAG) driver_packet(g, p, len);
+            else if (g->gcn && len >= 5) gnm_prepare_flip(g, p, queue_event);
             break;
         case IT_CLEAR_STATE: clear_state(g, p, len); break;
         case IT_WRITE_DATA: write_data(g, p, len); break;
@@ -1804,11 +1826,27 @@ static void run_packets(gpu *g, guest_addr addr, uint32_t dwords, int32_t queue_
             /* PIXEL_PIPE_STAT_DUMP: one 64-bit cumulative result per DB,
              * interleaved with the other half of the begin/end pair. The
              * last write ends at +248, never the label at +256 from a pair. */
-            if(len!=4 || (p[1]&0x7ff)!=0x139 || !g->cb.sample_counter ||
-               !g->cb.sample_counter(g->cb.user,NULL))goto unknown_packet;
+            if(len!=4 || (p[1]&0x7ff)!=0x139)goto unknown_packet;
+            /* Without host queries (PS5C_GPU_OCCLUSION=1) every dump is
+             * answered as visible: a ready counter that grows by one per
+             * dump in each DB, so end - begin is never zero (as rps5e and
+             * sharpemu do). PS5C_GPU_OCCLUSION=0 leaves dumps unanswered. */
+            static int answer=-1;
+            if(answer<0){const char*e=getenv("PS5C_GPU_OCCLUSION");answer=!(e && !strcmp(e,"0"));}
+            bool real=g->cb.sample_counter && g->cb.sample_counter(g->cb.user,NULL);
+            if(!real && !answer)goto unknown_packet;
             guest_addr dst=(guest_addr)p[2]|((guest_addr)p[3]<<32);
             if(!dst || (dst&7) || !gmem_host(g->mem,dst,248))break;
             cp_write(g,"PIXEL_PIPE_STAT_DUMP",dst,248);
+            if(!real) {
+                static _Atomic uint64_t visible;
+                uint64_t n=atomic_fetch_add(&visible,1)+1,v=(UINT64_C(1)<<63)|(n&INT64_MAX);
+                if(n==1)LOG_I(GPU,"occlusion: dumps answered as visible (PS5C_GPU_OCCLUSION=1 counts samples)");
+                for(uint32_t db=0;db<16;db++)
+                    if(gmem_write(g->mem,dst+16*db,&v,8) && g->cb.mem_written)
+                        g->cb.mem_written(g->cb.user,dst+16*db,8);
+                break;
+            }
             uint64_t count=0;
             if(!g->cb.sample_counter(g->cb.user,&count))break;
             atomic_thread_fence(memory_order_release);

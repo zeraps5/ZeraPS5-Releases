@@ -773,6 +773,52 @@ static void get_module_info_from_addr(hle_call *c) {
     hle_ret_s32(c, 0);
 }
 
+/* int sceKernelGetExecutableModuleHandle(void) */
+static void get_executable_module_handle(hle_call *c) {
+    int32_t handle = 1;
+    for (size_t i = 0; i < c->rt->ms->modules.len; i++)
+        if (c->rt->ms->modules.data[i]->is_main) {
+            handle = (int32_t)i + 1;
+            break;
+        }
+    hle_ret_s32(c, handle);
+}
+
+/* int sceKernelGetModuleInfo(SceKernelModule handle, SceKernelModuleInfo *info)
+ * info (0x160 bytes): u64 size; char name[256]; {u64 address; u32 size; s32 prot}
+ * segments[4]; u32 segment_count; u8 fingerprint[20] */
+#define MODULE_INFO_SIZE 0x160u
+static void get_module_info(hle_call *c) {
+    int32_t handle = hle_arg_s32(c, 0);
+    uint8_t *info = (uint8_t *)hle_mem(c, hle_arg_ptr(c, 1), MODULE_INFO_SIZE);
+    if (!info) {
+        hle_ret_s32(c, SCE_KERNEL_ERROR_EFAULT);
+        return;
+    }
+    if (handle < 1 || (size_t)handle > c->rt->ms->modules.len) {
+        hle_ret_s32(c, SCE_KERNEL_ERROR_ESRCH);
+        return;
+    }
+    const loaded_module *m = c->rt->ms->modules.data[handle - 1];
+    memset(info, 0, MODULE_INFO_SIZE);
+    uint64_t v64 = MODULE_INFO_SIZE;
+    memcpy(info, &v64, 8);
+    snprintf((char *)info + 8, 256, "%s", m->name);
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < m->img.segment_count && count < 4; i++) {
+        const elf64_phdr *ph = &m->img.segments[i].h;
+        if (ph->p_type != PT_LOAD) continue;
+        uint32_t prot = ((ph->p_flags & 4) ? 1u : 0) | ((ph->p_flags & 2) ? 2u : 0) | ((ph->p_flags & 1) ? 4u : 0);
+        uint64_t seg_addr = m->bias + ph->p_vaddr;
+        uint32_t seg[2] = {(uint32_t)ph->p_memsz, prot};
+        memcpy(info + 0x108 + count * 16, &seg_addr, 8);
+        memcpy(info + 0x110 + count * 16, seg, 8);
+        count++;
+    }
+    memcpy(info + 0x148, &count, 4);
+    hle_ret_s32(c, 0);
+}
+
 /* int sceKernelGetAppInfo(int pid, SceKernelAppInfo *info): the app id (1) at 0
  * and the title id (char[10]) at 0x10 */
 static void get_app_info(hle_call *c) {
@@ -814,6 +860,81 @@ static void get_current_cpu(hle_call *c) {
  * mask is only recorded (signals are delivered through exception handlers).
  * how: 1 block, 2 unblock, 3 set; sigset_t is u32[4]. */
 static uint32_t g_sigmask[4];
+/* int sysctl(const int *name, u_int namelen, void *oldp, size_t *oldlenp, const void *newp, size_t newlen):
+ * kern.proc.pathname of this process (SDL's base path); other names are unknown (ENOENT) */
+static void sysctl_(hle_call *c) {
+    uint32_t n = hle_arg_u32(c, 1);
+    int32_t mib[8] = {0}, e = 0;
+    guest_addr oldp = hle_arg_ptr(c, 2), oldlenp = hle_arg_ptr(c, 3);
+    uint64_t oldlen = 0;
+    if (!n || n > 8 || !gmem_read(c->mem, hle_arg_ptr(c, 0), mib, n * 4) || (oldlenp && !gmem_read_u64(c->mem, oldlenp, &oldlen))) {
+        e = 14;
+    } else if (n == 4 && mib[0] == 1 && mib[1] == 14 && mib[2] == 12 && (mib[3] == -1 || mib[3] == 1)) {
+        static const char path[] = "/app0/eboot.bin";
+        if (oldp && oldlen < sizeof(path)) e = 12; /* ENOMEM */
+        else if (oldp && !gmem_write(c->mem, oldp, path, sizeof(path))) e = 14;
+        else if (oldlenp) gmem_write_u64(c->mem, oldlenp, sizeof(path));
+    } else {
+        static uint32_t logged;
+        if (logged++ < 8) LOG_I(KERNEL, "sysctl {%d %d %d %d} (%u names): unknown", mib[0], mib[1], mib[2], mib[3], n);
+        e = 2;
+    }
+    if (e && c->thread && c->thread->errno_addr) gmem_write(c->mem, c->thread->errno_addr, &e, 4);
+    hle_ret_s32(c, e ? -1 : 0);
+}
+
+/* sigset_t is four 32-bit words; signal n is bit n - 1 */
+static void sigset_fill(hle_call *c, uint32_t value) {
+    uint32_t s[4] = {value, value, value, value};
+    hle_ret_s32(c, hle_arg_ptr(c, 0) && gmem_write(c->mem, hle_arg_ptr(c, 0), s, sizeof(s)) ? 0 : -1);
+}
+static void sigemptyset_(hle_call *c) { sigset_fill(c, 0); }
+static void sigfillset_(hle_call *c) { sigset_fill(c, ~0u); }
+static void sigset_bit(hle_call *c, int op) {
+    int32_t sig = hle_arg_s32(c, 1);
+    uint32_t s[4];
+    if (sig < 1 || sig > 128 || !gmem_read(c->mem, hle_arg_ptr(c, 0), s, sizeof(s))) {
+        hle_ret_s32(c, -1);
+        return;
+    }
+    uint32_t w = (uint32_t)(sig - 1) / 32, bit = 1u << ((uint32_t)(sig - 1) % 32);
+    if (op == 2) {
+        hle_ret_s32(c, (s[w] & bit) != 0);
+        return;
+    }
+    if (op) s[w] |= bit;
+    else s[w] &= ~bit;
+    gmem_write(c->mem, hle_arg_ptr(c, 0), s, sizeof(s));
+    hle_ret_s32(c, 0);
+}
+static void sigaddset_(hle_call *c) { sigset_bit(c, 1); }
+static void sigdelset_(hle_call *c) { sigset_bit(c, 0); }
+static void sigismember_(hle_call *c) { sigset_bit(c, 2); }
+
+/* int sigaction(int sig, const struct sigaction *act, struct sigaction *oact):
+ * {handler, int flags, sigset_t mask} (32 bytes). The handlers are kept and
+ * given back; no signal is ever delivered. */
+#define SIGACTION_SIZE 32
+static uint8_t g_sigactions[129][SIGACTION_SIZE];
+static void sigaction_(hle_call *c) {
+    int32_t sig = hle_arg_s32(c, 0);
+    guest_addr act = hle_arg_ptr(c, 1), oact = hle_arg_ptr(c, 2);
+    if (sig < 1 || sig > 128 || ((sig == 9 || sig == 17) && act)) {
+        hle_ret_s32(c, -1);
+        return;
+    }
+    uint8_t now[SIGACTION_SIZE];
+    if (act && !gmem_read(c->mem, act, now, sizeof(now))) {
+        hle_ret_s32(c, -1);
+        return;
+    }
+    kobj_lock();
+    if (oact) gmem_write(c->mem, oact, g_sigactions[sig], SIGACTION_SIZE);
+    if (act) memcpy(g_sigactions[sig], now, SIGACTION_SIZE);
+    kobj_unlock();
+    hle_ret_s32(c, 0);
+}
+
 static void sigprocmask_(hle_call *c) {
     int32_t how = hle_arg_s32(c, 0);
     guest_addr set = hle_arg_ptr(c, 1), oset = hle_arg_ptr(c, 2);
@@ -1020,6 +1141,17 @@ static const hle_export k_exports[] = {
     HLE_FUNC_ENTRY(LIB, "sceKernelGetCurrentCpu", get_current_cpu),
     HLE_FUNC_ENTRY(LIB, "_sigprocmask", sigprocmask_),
     HLE_FUNC_ENTRY(LIB, "sigprocmask", sigprocmask_),
+    HLE_FUNC_ENTRY(LIB, "sysctl", sysctl_),
+    HLE_FUNC_ENTRY(LIB, "sigemptyset", sigemptyset_),
+    HLE_FUNC_ENTRY(LIB, "sigfillset", sigfillset_),
+    HLE_FUNC_ENTRY(LIB, "sigaddset", sigaddset_),
+    HLE_FUNC_ENTRY(LIB, "sigdelset", sigdelset_),
+    HLE_FUNC_ENTRY(LIB, "sigismember", sigismember_),
+    HLE_FUNC_ENTRY(LIB, "sigaction", sigaction_),
+    HLE_FUNC_ENTRY(LIB, "_sigaction", sigaction_),
+    HLE_FUNC_ENTRY("libScePosix", "sigaction", sigaction_),
+    HLE_FUNC_ENTRY(LIB, "sceKernelGetExecutableModuleHandle", get_executable_module_handle),
+    HLE_FUNC_ENTRY(LIB, "sceKernelGetModuleInfo", get_module_info),
     HLE_FUNC_ENTRY("libScePosix", "sigprocmask", sigprocmask_),
     HLE_FUNC_ENTRY(LIB, "sceKernelDebugRaiseExceptionOnReleaseMode", debug_raise_exception_on_release),
     /* thread_local destructors of a module: the module is never unloaded */

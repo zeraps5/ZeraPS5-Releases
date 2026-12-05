@@ -201,7 +201,7 @@ static void init_overlays(void) {
         safe = (*q >= 'A' && *q <= 'Z') || (*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9') || *q == '_' || *q == '-';
     mod_scan m = {0};
     /* [geral] escala_unreal: a generated mod sets the scene size of Unreal games (core/ue_scale.h) */
-    if (safe && !getenv("PS5C_NO_MODS")) ue_scale_prepare(g_app_dir, id);
+    if (safe && !getenv("PS5C_NO_MODS")) ue_scale_prepare(g_app_dir, id, g_user_dir);
     if (safe && !getenv("PS5C_NO_MODS")) {
         snprintf(dir, sizeof(dir), "user/mods/%s", id);
         pal_dir_list(dir, mod_entry, &m);
@@ -1061,6 +1061,18 @@ static int64_t do_read(hle_call *c, int32_t fd, guest_addr buf, uint64_t n, int6
     ps5c_err err = pal_file_pread(e->file, dst, n, at, &got);
     if (offset < 0 && got < n) __atomic_fetch_sub(&e->pos, n - (err == PS5C_OK ? got : 0), __ATOMIC_SEQ_CST);
     return err == PS5C_OK ? (int64_t)got : -E_IO;
+}
+
+/* The bytes of a regular file for a file-backed mmap: what was read (the rest
+ * of the mapping stays zero) or a negative errno; *path names the file */
+int64_t kernel_fs_map_read(int32_t fd, void *dst, uint64_t n, uint64_t off, const char **path);
+int64_t kernel_fs_map_read(int32_t fd, void *dst, uint64_t n, uint64_t off, const char **path) {
+    fd_entry *e = fd_get(fd);
+    if (!e) return -E_BADF;
+    if (e->is_dir || !e->file || e->dev != DEV_NONE || e->pipe || e->kq) return -E_INVAL;
+    if (path) *path = e->guest_path;
+    uint64_t got = 0;
+    return pal_file_pread(e->file, dst, n, off, &got) == PS5C_OK ? (int64_t)got : -E_IO;
 }
 
 static void log_console(int32_t fd, const char *buf, uint64_t n) {

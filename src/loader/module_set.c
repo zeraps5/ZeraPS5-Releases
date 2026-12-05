@@ -225,8 +225,6 @@ static bool libc_named(const module_set *ms) {
 
 static lib_policy default_policy(const char *library) {
     if (strcmp(library, "libSceAgcDriver") == 0) return LIB_POLICY_HLE;
-    /* A game can use its console module alongside the emulated driver. */
-    if (strcmp(library, "libSceAgc") == 0) return LIB_POLICY_HYBRID;
     /* Ours (lib_ampr.c) rather than the third-party stand-in dumps for older
      * firmware ship in fakelib/ (PS5C_AMPR_LLE=1 keeps that one) */
     if (strcmp(library, "libSceAmpr") == 0 && !getenv("PS5C_AMPR_LLE")) return LIB_POLICY_HLE;
@@ -358,6 +356,23 @@ import_resolution module_set_resolve(const module_set *ms, const char *library, 
         r.kind = PROVIDER_HLE;
     }
     return r;
+}
+
+bool module_set_hle_covers_imports(const module_set *ms, const char *library) {
+    if (!ms->hle_query) return false;
+    bool found = false;
+    for (size_t i = 0; i < ms->modules.len; i++) {
+        const sce_image *img = &ms->modules.data[i]->img;
+        for (uint32_t n = 0; n < img->sym_count; n++) {
+            const sce_sym *sym = &img->syms[n];
+            if (sym->shndx != SHN_UNDEF) continue;
+            const char *lib = sce_image_sym_lib_name(img, sym);
+            if (!lib || strcmp(lib, library) != 0) continue;
+            if (!sym->has_nid || module_set_resolve(ms, library, sym->nid).kind != PROVIDER_HLE) return false;
+            found = true;
+        }
+    }
+    return found;
 }
 
 const char *lib_policy_name(lib_policy p) {

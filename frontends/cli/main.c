@@ -17,6 +17,7 @@
 #include <stdatomic.h>
 #include "core/runtime.h"
 #include "core/settings.h"
+#include "hle/hle.h"
 #include "hle/video_out.h"
 #include "gpu/rdna2.h"
 #include "gpu/renderer.h"
@@ -1261,14 +1262,14 @@ static int cmd_spirv(const char *path, const char *stage) {
     return rc;
 }
 
-/* Some games require the user-supplied libSceAgc module. libScePsml has
- * a fallback outside PS5 Pro PSSR. libSceAmpr uses HLE by default. */
+/* AGC can use HLE when we implement every static import. Titles using the
+ * console's register defaults or built-in shaders still need its module. */
 static const char *const k_required_system_libs[] = {"libSceAgc", "libSceAmpr"};
 #define EXIT_MISSING_SYSTEM_LIB 3
 
 /* Logs "missing system library: <name>.sprx" for each one the game needs and
  * no folder had; false if any. The launcher shows these lines to the user. */
-static bool check_system_libs(const module_set *ms) {
+static bool check_system_libs(module_set *ms) {
     bool ok = true;
     for (size_t k = 0; k < PS5C_ARRAY_COUNT(k_required_system_libs); k++) {
         const char *lib = k_required_system_libs[k];
@@ -1277,6 +1278,10 @@ static bool check_system_libs(const module_set *ms) {
         for (size_t i = 0; i < ms->modules.len && !needed; i++) {
             const sce_image *img = &ms->modules.data[i]->img;
             for (uint32_t n = 0; n < img->needed_module_count && !needed; n++) needed = !strcmp(img->needed_modules[n].name, lib);
+        }
+        if (needed && !strcmp(lib, "libSceAgc") && hle_registry_init() == PS5C_OK) {
+            ms->hle_query = hle_query;
+            if (module_set_hle_covers_imports(ms, lib)) continue;
         }
         if (needed) {
             LOG_E(CORE, "missing system library: %s.sprx (copy the console's system libraries into the system folder)", lib);

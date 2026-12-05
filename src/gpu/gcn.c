@@ -85,7 +85,7 @@ uint32_t gcn_fetch_size(const uint32_t *code, uint32_t avail) {
 
 /* GCN VOP2 opcodes. NULL: none in RDNA2 */
 static const char *const k_vop2[50] = {
-    "v_cndmask_b32", NULL, NULL, "v_add_f32", "v_sub_f32", "v_subrev_f32", "v_mac_legacy_f32", "v_mul_legacy_f32",
+    "v_cndmask_b32", "v_readlane_b32", "v_writelane_b32", "v_add_f32", "v_sub_f32", "v_subrev_f32", "v_mac_legacy_f32", "v_mul_legacy_f32",
     "v_mul_f32", "v_mul_i32_i24", "v_mul_hi_i32_i24", "v_mul_u32_u24", "v_mul_hi_u32_u24", NULL, NULL, "v_min_f32",
     "v_max_f32", "v_min_i32", "v_max_i32", "v_min_u32", "v_max_u32", "v_lshrrev_b32", "v_lshrrev_b32",
     "v_ashrrev_i32", "v_ashrrev_i32", "v_lshlrev_b32", "v_lshlrev_b32", "v_and_b32", "v_or_b32", "v_xor_b32",
@@ -94,6 +94,9 @@ static const char *const k_vop2[50] = {
     "v_subrev_co_ci_u32", "v_ldexp_f32", NULL, "v_cvt_pknorm_i16_f32", "v_cvt_pknorm_u16_f32",
     "v_cvt_pkrtz_f16_f32", "v_cvt_pk_u16_u32", "v_cvt_pk_i16_i32",
 };
+/* v_readlane_b32, v_writelane_b32: VOP3 only in RDNA2. In GCN's VOP2 form the lane select is a
+ * scalar operand in the vsrc1 field, and readlane's vdst field holds its SGPR destination. */
+static bool vop2_lane(uint32_t op) { return op == 1 || op == 2; }
 /* v_lshr_b32, v_ashr_i32, v_lshl_b32: the reversed RDNA2 forms, sources swapped */
 static bool vop2_swapped(uint32_t op) { return op == 21 || op == 23 || op == 25; }
 /* v_add_i32, v_sub_i32, v_subrev_i32 write their carry to vcc: VOP3B in RDNA2 */
@@ -183,7 +186,7 @@ static const char *conv_valu(const uint32_t *c, gcn_enc e, out_inst *o) {
             if (src0 == LIT || op == 32 || op == 33) put(o, lit);
             return NULL;
         }
-        uint32_t s0 = src0, s1 = vsrc1;
+        uint32_t s0 = src0, s1 = vop2_lane(op) ? (w >> 9) & 0xFF : vsrc1;
         if (swap) { s0 = vsrc1; s1 = src0; }
         put_vop3(o, (uint32_t)t, vdst, vop2_carry_out(op) ? VCC : 0, false, s0, s1, 0, 0, 0);
         if (src0 == LIT) put(o, lit);

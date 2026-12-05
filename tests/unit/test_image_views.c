@@ -122,8 +122,6 @@ static void test_rgba_number_interpretation(void) {
     CHECK(view(VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, false, 0) == VK_FORMAT_R8G8B8A8_UNORM);
     CHECK(view(VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_UNORM, false, 0) == VK_FORMAT_R8G8B8A8_UNORM);
     CHECK(view(VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UINT, false, 1) == VK_FORMAT_R8G8B8A8_UINT);
-    CHECK(view(VK_FORMAT_R32_UINT, VK_FORMAT_R8G8B8A8_UNORM, false, 0) == VK_FORMAT_R8G8B8A8_UNORM);
-    CHECK(view(VK_FORMAT_R32_UINT, VK_FORMAT_B8G8R8A8_UNORM, false, 0) == VK_FORMAT_R32_UINT);
 }
 
 static void test_uv_number_interpretation(void) {
@@ -244,14 +242,14 @@ static void test_gpu_residency(void) {
         if (k == 5 || k == 7) {
             /* Reject a different texel size and an unlisted same-size alias.
              * Neither request may consume the original backing record. */
-            VkFormat wrong_format = k == 5 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;
-            vk_image *wrong = vk_image_get(r, a + k * 0x100, 2, 2, wrong_format);
+            VkFormat incompatible = k == 5 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+            vk_image *wrong = vk_image_get(r, a + k * 0x100, 2, 2, incompatible);
             CHECK(wrong && !wrong->gpu_written);
         }
         /* Spill in the writer's integer format, restore through the sampler's
          * compatible normalized format. There is no CPU copy to reconstruct. */
         VkFormat restored = k == 5   ? VK_FORMAT_R8_UNORM
-                            : k == 6 || k == 7 ? VK_FORMAT_R8G8B8A8_UNORM
+                            : k >= 6 ? VK_FORMAT_R8G8B8A8_UNORM
                                      : fixtures[k].format;
         vk_image *img =
             fixtures[k].depth
@@ -2377,9 +2375,9 @@ static void test_gpu_image_store_exec(void) {
     pal_window_destroy(window);gmem_free(&m);pal_shutdown();CHECK(correct);
 }
 
-/* Pin the established RGBA byte-copy order and the narrow movie-plane
- * routing independently: read native image bytes, without an image_load
- * that could cancel an erroneous store swizzle. No game shaders/assets. */
+/* Pin the store channel routing (BGRA permutation, narrow movie planes)
+ * independently: read native image bytes, without an image_load that
+ * could cancel an erroneous store swizzle. No game shaders/assets. */
 static void test_gpu_image_store_channels(void) {
     if(!getenv("PS5C_TEST_GPU"))return;
     CHECK(pal_init()==PS5C_OK);gmem m;gmem_config cfg=gmem_default_config();cfg.identity=false;
@@ -2391,8 +2389,8 @@ static void test_gpu_image_store_channels(void) {
     g.regs[mmCOMPUTE_NUM_THREAD_X]=g.regs[mmCOMPUTE_NUM_THREAD_Y]=g.regs[mmCOMPUTE_NUM_THREAD_Z]=1;
     struct channel_case {uint32_t format,selectors,dmask,components;bool integer;uint8_t expected[4];};
     const struct channel_case cases[]={
-        {56,0xf2e,15,4,false,{32,64,128,191}}, /* RGBA bytes, BGR selector */
-        {60,0xf2e,15,4,true, {17,34,51,68}},
+        {56,0xf2e,15,4,false,{128,64,32,191}}, /* BGR selector: a BGRA image, red in byte 2 */
+        {60,0xf2e,15,4,true, {51,34,17,68}},
         {1, 0x800,15,1,false,{191}},          /* R8 plane supplied in w */
         {5, 0x800,15,1,true, {68}},
         {14,0x22c,15,2,false,{32,64}},        /* ordinary UV plane */

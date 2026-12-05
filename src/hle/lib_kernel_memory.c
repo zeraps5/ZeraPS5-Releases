@@ -502,9 +502,49 @@ static int32_t release_direct(uint64_t start, uint64_t len, bool checked) {
     return ret;
 }
 
-static void release_direct_memory(hle_call *c) { hle_ret_s32(c, release_direct(hle_arg(c, 0), hle_arg(c, 1), false)); }
+static int32_t do_munmap(hle_call *c, guest_addr addr, uint64_t len);
+
+/* The console unmaps every view of released direct memory (shadPS4 does the same). Left mapped, the old view
+ * stays readable and a later map of the same pages elsewhere aliases it: Adorable Adventures' allocator
+ * releases a 2 MiB pool, finds its address still mapped and keeps using it while the pages back another pool. */
+static void release_unmap_views(hle_call *c, uint64_t start, uint64_t len) {
+    uint64_t end = start + len;
+    for (;;) {
+        guest_addr at = 0;
+        uint64_t n = 0;
+        glock();
+        for (size_t i = 0; i < g_dmaps.len; i++) {
+            const dmem_map *m = &g_dmaps.data[i];
+            uint64_t a = PS5C_MAX(m->phys, start), b = PS5C_MIN(m->phys + m->len, end);
+            if (a >= b) continue;
+            at = m->addr + (a - m->phys);
+            n = b - a;
+            break;
+        }
+        gunlock();
+        if (!n) return;
+        LOG_D(KERNEL, "release direct 0x%llx+0x%llx: unmapping its view 0x%llx+0x%llx", (unsigned long long)start,
+              (unsigned long long)len, (unsigned long long)at, (unsigned long long)n);
+        if (do_munmap(c, at, n) != 0)
+            LOG_W(KERNEL, "release direct: view 0x%llx+0x%llx did not unmap", (unsigned long long)at,
+                  (unsigned long long)n);
+        glock(); /* a shared view or a failed unmap leaves it listed: never loop on it */
+        dmaps_forget(at, n);
+        gunlock();
+    }
+}
+
+/* The views go before the pages: freed first, another thread could allocate and map them in between, and that
+ * new view would be taken away too (Minecraft's streaming threads did). */
+static void release_direct_memory(hle_call *c) {
+    uint64_t start = hle_arg(c, 0), len = hle_arg(c, 1);
+    if (len && !(start % GUEST_PAGE_SIZE) && !(len % GUEST_PAGE_SIZE)) release_unmap_views(c, start, len);
+    hle_ret_s32(c, release_direct(start, len, false));
+}
 static void checked_release_direct_memory(hle_call *c) {
-    hle_ret_s32(c, release_direct(hle_arg(c, 0), hle_arg(c, 1), true));
+    uint64_t start = hle_arg(c, 0), len = hle_arg(c, 1);
+    if (len && !(start % GUEST_PAGE_SIZE) && !(len % GUEST_PAGE_SIZE)) release_unmap_views(c, start, len);
+    hle_ret_s32(c, release_direct(start, len, true));
 }
 
 /* int sceKernelDirectMemoryQuery(off_t offset, int flags, info *out, size_t size):
@@ -1008,19 +1048,39 @@ static void posix_mprotect(hle_call *c) {
     hle_ret_s32(c, do_mprotect(c, hle_arg_ptr(c, 0), hle_arg(c, 1), hle_arg_u32(c, 2)) ? -1 : 0);
 }
 
-/* mmap(addr, len, prot, flags, fd, offset): anonymous mappings only for now. */
-static int32_t do_mmap(hle_call *c, guest_addr *addr, uint64_t len, uint32_t prot, uint32_t flags, int32_t fd) {
-    if (!(flags & MAP_ANON) && fd != -1) {
-        LOG_W(KERNEL, "mmap of file descriptor %d not implemented", fd);
-        return SCE_KERNEL_ERROR_ENOSYS;
-    }
+int64_t kernel_fs_map_read(int32_t fd, void *dst, uint64_t n, uint64_t off, const char **path);
+
+/* mmap(addr, len, prot, flags, fd, offset). A file mapping is a private copy of
+ * the file's bytes: writes to a shared one do not reach the file. */
+static int32_t do_mmap(hle_call *c, guest_addr *addr, uint64_t len, uint32_t prot, uint32_t flags, int32_t fd,
+                       uint64_t off) {
     len = PS5C_ALIGN_UP(len, GUEST_PAGE_SIZE);
+    if (!(flags & MAP_ANON) && fd != -1) {
+        if (off % GUEST_PAGE_SIZE || !len) return SCE_KERNEL_ERROR_EINVAL;
+        int32_t ret = map_memory(c, addr, len, prot | SCE_PROT_CPU_READ | SCE_PROT_CPU_WRITE, flags, 0, "mmap file", false, false);
+        if (ret) return ret;
+        void *dst = hle_mem(c, *addr, len);
+        const char *path = NULL;
+        int64_t got = dst ? kernel_fs_map_read(fd, dst, len, off, &path) : -14;
+        if (got < 0) {
+            LOG_W(KERNEL, "mmap of file descriptor %d failed (errno %lld)", fd, (long long)-got);
+            do_munmap(c, *addr, len);
+            return got == -9 ? (int32_t)0x80020009 : SCE_KERNEL_ERROR_EINVAL;
+        }
+        static uint32_t logged;
+        if (logged++ < 16)
+            LOG_I(KERNEL, "mmap of '%s' +0x%llx: 0x%llx bytes at 0x%llx (%lld from the file%s)", path ? path : "?",
+                  (unsigned long long)off, (unsigned long long)len, (unsigned long long)*addr, (long long)got,
+                  (flags & MAP_SHARED) && (prot & SCE_PROT_CPU_WRITE) ? ", shared writes stay in memory" : "");
+        if (!(prot & SCE_PROT_CPU_WRITE)) do_mprotect(c, *addr, len, prot);
+        return 0;
+    }
     return map_memory(c, addr, len, prot, flags, 0, "mmap", false,false);
 }
 
 static void posix_mmap(hle_call *c) {
     guest_addr addr = hle_arg_ptr(c, 0);
-    int32_t ret = do_mmap(c, &addr, hle_arg(c, 1), hle_arg_u32(c, 2), hle_arg_u32(c, 3), hle_arg_s32(c, 4));
+    int32_t ret = do_mmap(c, &addr, hle_arg(c, 1), hle_arg_u32(c, 2), hle_arg_u32(c, 3), hle_arg_s32(c, 4), hle_arg(c, 5));
     hle_ret_u64(c, ret ? MAP_FAILED_ADDR : addr);
 }
 
@@ -1028,7 +1088,7 @@ static void posix_mmap(hle_call *c) {
 static void kernel_mmap(hle_call *c) {
     uint64_t *res = (uint64_t *)hle_mem(c, hle_arg_ptr(c, 6), 8);
     guest_addr addr = hle_arg_ptr(c, 0);
-    int32_t ret = res ? do_mmap(c, &addr, hle_arg(c, 1), hle_arg_u32(c, 2), hle_arg_u32(c, 3), hle_arg_s32(c, 4))
+    int32_t ret = res ? do_mmap(c, &addr, hle_arg(c, 1), hle_arg_u32(c, 2), hle_arg_u32(c, 3), hle_arg_s32(c, 4), hle_arg(c, 5))
                       : SCE_KERNEL_ERROR_EINVAL;
     if (ret == 0) *res = addr;
     hle_ret_s32(c, ret);

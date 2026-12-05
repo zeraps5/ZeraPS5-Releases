@@ -52,14 +52,13 @@ static ps5c_err file_read(void *user, void *buf, uint64_t size, uint64_t off) {
 
 static ps5c_err stream_open(const pfs_image *fs, const pfs_node *n, pfsc *s) {
     uint8_t h[0x30];
-    if (n->nblocks > UINT64_MAX / fs->block_size) return PS5C_ERR_INVALID;
     uint64_t stored = n->nblocks * fs->block_size;
     ps5c_err e = stored < sizeof h ? PS5C_ERR_INVALID : pfs_read(fs, n, h, sizeof h, 0);
     if (e) return e;
     if (memcmp(h, "PFSC", 4)) return PS5C_ERR_UNSUPPORTED;
     uint64_t bsz = rd_le64(h + 0x10), table = rd_le64(h + 0x18), len = rd_le64(h + 0x28);
     if (!bsz || bsz > MAX_BLOCK) return PS5C_ERR_UNSUPPORTED;
-    uint64_t nb = len / bsz + (len % bsz != 0);
+    uint64_t nb = (len + bsz - 1) / bsz;
     if (nb > (1u << 26) || table > stored || (nb + 1) * 8 > stored - table) return PS5C_ERR_INVALID;
     uint8_t *raw = malloc((size_t)(nb + 1) * 8);
     s->off = malloc((size_t)(nb + 1) * sizeof *s->off);

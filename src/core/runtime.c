@@ -714,6 +714,25 @@ bool runtime_longshot_commit(ps5_runtime *rt, guest_addr addr, uint64_t size) {
     return true;
 }
 
+
+/* Registers and stack values that point into host modules: the DLL that called in */
+static void name_host_modules(ps5_runtime *rt, const pal_fault_info *info, const char *const *names,
+                              const uint64_t *st, uint64_t words) {
+    for (int i = 0; i < 16; i++) {
+        if (info->gpr[i] < 0x7FF000000000ull || info->gpr[i] > 0x7FFFFFFFFFFFull) continue;
+        char reg_where[160];
+        describe_addr(rt, info->gpr[i], reg_where, sizeof(reg_where));
+        if (strchr(reg_where, '+')) LOG_E(CPU, "  %s -> %s", names[i], reg_where);
+    }
+    int shown = 0;
+    for (uint64_t i = 0; st && i < words && shown < 24; i++) {
+        if (st[i] < 0x7FF000000000ull || st[i] > 0x7FFFFFFFFFFFull) continue;
+        char sw[160];
+        describe_addr(rt, st[i], sw, sizeof(sw));
+        if (strstr(sw, ".dll+") || strstr(sw, ".DLL+")) { LOG_E(CPU, "  [sp+0x%x] %s", (unsigned)(i * 8), sw); shown++; }
+    }
+}
+
 static bool fault_handler(void *user, pal_fault_info *info) {
     ps5_runtime *rt = (ps5_runtime *)user;
 #ifdef _WIN32
@@ -730,11 +749,8 @@ static bool fault_handler(void *user, pal_fault_info *info) {
     if (info->kind == PAL_FAULT_ILLEGAL_INSTRUCTION && emulate_mwaitx(rt, info)) return true;
     if (info->kind == PAL_FAULT_ILLEGAL_INSTRUCTION && x64_compat_fault(info)) return true;
     if (info->kind == PAL_FAULT_ILLEGAL_INSTRUCTION && emulate_sse4a(rt, info)) {
-        static bool once;
-        if (!once) {
-            once = true;
-            LOG_I(CPU, "emulating SSE4a instructions (the host CPU does not have them)");
-        }
+        static uint64_t count; /* "emulating SSE4a" in older logs */
+        x64_compat_count("SSE4a (host CPU lacks it)", &count);
         return true;
     }
     if (info->kind == PAL_FAULT_ACCESS &&
@@ -805,7 +821,25 @@ static bool fault_handler(void *user, pal_fault_info *info) {
             }
             LOG_E(CPU, "  host thread (fault_handler at %p)", (void *)self);
             LOG_E(CPU, "%s", line);
+            uint64_t words = (b.high - (sp & ~7ull)) / 8;
+            name_host_modules(rt, info, names, (const uint64_t *)(uintptr_t)(sp & ~7ull), words < 0x800 ? words : 0x800);
         }
+    } else if (info->pc < rt->mem.res_start || info->pc >= rt->mem.res_end) {
+        /* a guest thread inside host code (an HLE function, a host DLL): return addresses
+         * in the executable on its (guest) stack, for addr2line */
+        uintptr_t self = (uintptr_t)fault_handler;
+        uint64_t sp = info->gpr[4] & ~7ull;
+        const uint64_t *st = (const uint64_t *)gmem_host(&rt->mem, sp, 0x4000);
+        if (st) {
+            char line[700];
+            int n = snprintf(line, sizeof(line), "    host frames on the guest stack:");
+            for (int i = 0; i < 0x4000 / 8 && n < 680; i++)
+                if (st[i] + 0x4000000u > self && st[i] < self + 0x4000000u)
+                    n += snprintf(line + n, sizeof(line) - (size_t)n, " %llx", (unsigned long long)st[i]);
+            LOG_E(CPU, "  fault_handler at %p", (void *)self);
+            LOG_E(CPU, "%s", line);
+        }
+        name_host_modules(rt, info, names, st, 0x4000 / 8);
     }
     const uint8_t *code = (const uint8_t *)gmem_host(&rt->mem, info->pc, 16);
     if (code) {

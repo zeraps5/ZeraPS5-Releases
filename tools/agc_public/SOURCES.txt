@@ -1,0 +1,49 @@
+Public sources of the libSceAgc register defaults (src/hle/agc_regdefs_public.c)
+==============================================================================
+
+Each line: file, URL, when it was fetched, the copyright line in the file's own
+header, license, and what was taken from it. The Linux and Mesa URLs follow the
+moving branches (master / main); the commit ids were not recorded at fetch time,
+so the date is the reference. public_regs.csv keeps the URL of every value.
+
+Linux kernel (amdgpu), MIT/X11
+  drivers/gpu/drm/amd/amdgpu/clearstate_gfx10.h
+    https://raw.githubusercontent.com/torvalds/linux/master/drivers/gpu/drm/amd/amdgpu/clearstate_gfx10.h
+    fetched 2026-12-05; "Copyright 2019 Advanced Micro Devices, Inc." (read in the fetched file)
+    taken: gfx10_SECT_CONTEXT_defs, the values CLEAR_STATE loads (context table)
+  drivers/gpu/drm/amd/include/asic_reg/gc/gc_10_3_0_offset.h
+    https://raw.githubusercontent.com/torvalds/linux/master/drivers/gpu/drm/amd/include/asic_reg/gc/gc_10_3_0_offset.h
+    fetched 2026-12-05 (names and offsets only were kept); header re-read 2026-12-05:
+    "Copyright (C) 2019  Advanced Micro Devices, Inc."
+    taken: register names and numbers
+  drivers/gpu/drm/amd/include/asic_reg/gc/gc_10_3_0_sh_mask.h
+    https://raw.githubusercontent.com/torvalds/linux/master/drivers/gpu/drm/amd/include/asic_reg/gc/gc_10_3_0_sh_mask.h
+    fetched 2026-12-05 (the _MASK lines only were kept); header re-read 2026-12-05:
+    "Copyright (C) 2019  Advanced Micro Devices, Inc."
+    taken: field masks, used as evidence for the named registers
+  drivers/gpu/drm/amd/amdgpu/nvd.h, gfx_v10_0.c
+    consulted for the register space bases (context 0xA000, shader 0x2C00, uconfig 0xC000) and
+    for rows of public_regs.csv that are NOT in the tables; no text or table of them is in the code
+
+Mesa, SPDX-License-Identifier: MIT
+  src/amd/common/ac_cmdbuf.c
+    https://gitlab.freedesktop.org/mesa/mesa/-/raw/main/src/amd/common/ac_cmdbuf.c
+    fetched 2026-12-05; "Copyright 2012 Advanced Micro Devices, Inc." / "Copyright 2024 Valve Corporation"
+    taken: the gfx10 graphics and compute preamble state (shader and uconfig rows)
+  src/amd/common/ac_shader_util.c
+    https://gitlab.freedesktop.org/mesa/mesa/-/raw/main/src/amd/common/ac_shader_util.c
+    fetched 2026-12-05; "Copyright 2012 Advanced Micro Devices, Inc."
+    taken: nothing copied; ac_compute_late_alloc was read to know what the GS rows leave out
+  src/amd/common/ac_gpu_info.c
+    NOT archived and not readable on 2026-12-05 (the server refused the automated fetch). Nothing in
+    the tables cites it: the rows that depend on its helpers (ac_gfx103_get_cu_mask_ps: RSRC3/RSRC4
+    of the pixel stage) are marked as assumptions (AGC_SRC_MESA_DERIVED), and
+    COMPUTE_RESOURCE_LIMITS, which public_regs.csv attributes to ac_get_compute_resource_limits,
+    is a "written later" row with value 0 (ac_cmdbuf.c does not write it).
+
+AMD "RDNA 2 Instruction Set Architecture" reference guide (public documentation)
+    taken: the S_ENDPGM encoding (section 13.1.5), a fact
+
+Game binary: KAGE (PPSA20450) eboot.bin, static analysis only
+    taken: the name hashes the game looks up and where (agc_regdefs_public_kage.inc), the image
+    format it walks, shader header layout and stage numbers; facts observed, no code

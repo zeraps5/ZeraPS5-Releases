@@ -122,6 +122,7 @@ typedef struct tr {
     uint32_t p_fn_u32, p_fn_bool, p_sb_u32, p_sb_u64;
     uint32_t sgpr[SH_SGPRS], vgpr[256 + 16], scc, pc; /* 256..: temporaries (VTMP) */
     uint32_t vgpr_array; /* per-invocation indexed bank for shaders with many relative accesses */
+    uint32_t vgpr_split; /* the bank holds the registers from this one up (0: all of them) */
     uint32_t movrel_tmp; /* the value a v_movrels read picks in the branch-based path */
     uint32_t lanes[256]; /* per-lane copies of a VGPR written by v_writelane (spilled SGPRs) */
     uint32_t t_ssbo, u_var;
@@ -150,6 +151,9 @@ typedef struct tr {
      * (register spills), a Function variable per instruction offset */
     uint32_t *spill; /* optional 16-bit byte-offset -> Function variable ID */
     uint32_t spill_count;
+    /* PS4 (GCN) compiler spills outside compute: ds_write/read_b32 at lane * 4 (from
+     * v_mbcnt) plus offsets in steps of 256 (64 lanes), the same Function variables */
+    bool lane_spill;
     bool lds_private; /* vertex shaders (NGG halves): each invocation keeps its own LDS */
     bool flat_apertures; /* opt-in generic FLAT DWORD accesses, compute only */
     uint32_t out_layer; /* gl_Layer (layered targets), 0 if none */
@@ -166,6 +170,20 @@ static void fail(tr *t, const char *what) {
         const rdna2_inst *in = &t->p->insts[t->inst];
         LOG_E(GPU, "shader 0x%llx +0x%x: %s (%s)", (unsigned long long)t->p->base, t->p->pc[t->inst] * 4, what,
               in->name ? in->name : "?");
+        /* PS5C_FAIL_DISASM=<n>: the whole program of the first n failures to the log (debugging aid) */
+        static int left = -1;
+        if (left < 0) left = getenv("PS5C_FAIL_DISASM") ? atoi(getenv("PS5C_FAIL_DISASM")) : 0;
+        if (left > 0) {
+            left--;
+            for (uint32_t i = 0; i < t->p->count; i++) {
+                char text[160];
+                const rdna2_inst *x = &t->p->insts[i];
+                if (!rdna2_disasm(x, text, sizeof(text)))
+                    snprintf(text, sizeof(text), "%s vaddr %d data %d/%d dst %d offset 0x%x", x->name ? x->name : "?",
+                             (int)x->vaddr, (int)x->vdata, (int)x->src[1], (int)x->dst, (unsigned)x->offset);
+                LOG_I(GPU, "  %c%05x  %s", i == t->inst ? '>' : ' ', t->p->pc[i] * 4, text);
+            }
+        }
     }
     t->ok = false;
 }
@@ -235,9 +253,9 @@ static uint32_t sreg(tr *t, uint32_t n) {
 static uint32_t vreg(tr *t, uint32_t n) {
     n = n >= VTMP && n < VTMP + 16 ? 256 + (n - VTMP) : n & 0xFF;
     if (!t->vgpr[n]) {
-        if (t->vgpr_array && n < 256)
+        if (t->vgpr_array && n < 256 && n >= t->vgpr_split)
             t->vgpr[n] = spv_prologue_op(&t->b, SpvOpAccessChain, t->p_fn_u32,
-                                         (uint32_t[]){t->vgpr_array, cu(t, n)}, 2);
+                                         (uint32_t[]){t->vgpr_array, cu(t, n - t->vgpr_split)}, 2);
         else t->vgpr[n] = spv_local_var(&t->b, t->p_fn_u32);
     }
     return t->vgpr[n];
@@ -1979,18 +1997,43 @@ static void valu(tr *t, const rdna2_inst *in, uint32_t op) {
         uint32_t m0 = get_s(t, RDNA2_OP_M0), sbase = (in->src[0] - RDNA2_OP_VGPR) & 0xFF;
         uint32_t dbase = (in->dst - RDNA2_OP_VGPR) & 0xFF;
         if (t->vgpr_array) {
-            uint32_t v;
+            /* Registers below vgpr_split are variables: the tree picks among those, the bank holds the rest. */
+            uint32_t split = t->vgpr_split, v;
             if (op == SH_OP_V_MOVRELD_B32) v = UA();
-            else {
+            else if (sbase >= split) {
                 uint32_t valid = op2(t, SpvOpULessThan, B, m0, cu(t, 256 - sbase));
-                uint32_t index = op2(t, SpvOpIAdd, U, cu(t, sbase), sel(t, U, valid, m0, cu(t, 0)));
+                uint32_t index = op2(t, SpvOpIAdd, U, cu(t, sbase - split), sel(t, U, valid, m0, cu(t, 0)));
                 v = ld(t, U, op2(t, SpvOpAccessChain, t->p_fn_u32, t->vgpr_array, index));
+            } else {
+                uint32_t low = split - sbase, below = op2(t, SpvOpULessThan, B, m0, cu(t, low));
+                if (!t->movrel_tmp) t->movrel_tmp = spv_local_var(&t->b, t->p_fn_u32);
+                st(t, t->movrel_tmp, get_v(t, sbase)); /* an index past the registers reads the first */
+                uint32_t merge = begin_if(t, below);
+                movrel_tree(t, m0, 0, low, sbase, 0, false);
+                end_if(t, merge);
+                merge = begin_if(t, op2(t, SpvOpLogicalAnd, B, op1(t, SpvOpLogicalNot, B, below),
+                                        op2(t, SpvOpULessThan, B, m0, cu(t, 256 - sbase))));
+                uint32_t index = op2(t, SpvOpISub, U, m0, cu(t, low));
+                st(t, t->movrel_tmp, ld(t, U, op2(t, SpvOpAccessChain, t->p_fn_u32, t->vgpr_array, index)));
+                end_if(t, merge);
+                v = ld(t, U, t->movrel_tmp);
             }
             if (op == SH_OP_V_MOVRELS_B32) set_v(t, dbase, v);
-            else {
+            else if (dbase >= split) {
                 uint32_t valid = op2(t, SpvOpULessThan, B, m0, cu(t, 256 - dbase));
                 uint32_t merge = begin_if(t, op2(t, SpvOpLogicalAnd, B, active(t), valid));
-                uint32_t index = op2(t, SpvOpIAdd, U, cu(t, dbase), m0);
+                uint32_t index = op2(t, SpvOpIAdd, U, cu(t, dbase - split), m0);
+                st(t, op2(t, SpvOpAccessChain, t->p_fn_u32, t->vgpr_array, index), v);
+                end_if(t, merge);
+            } else {
+                uint32_t low = split - dbase, below = op2(t, SpvOpULessThan, B, m0, cu(t, low));
+                uint32_t merge = begin_if(t, below);
+                movrel_tree(t, m0, 0, low, dbase, v, true);
+                end_if(t, merge);
+                uint32_t above = op2(t, SpvOpLogicalAnd, B, op1(t, SpvOpLogicalNot, B, below),
+                                     op2(t, SpvOpULessThan, B, m0, cu(t, 256 - dbase)));
+                merge = begin_if(t, op2(t, SpvOpLogicalAnd, B, active(t), above));
+                uint32_t index = op2(t, SpvOpISub, U, m0, cu(t, low));
                 st(t, op2(t, SpvOpAccessChain, t->p_fn_u32, t->vgpr_array, index), v);
                 end_if(t, merge);
             }
@@ -3894,6 +3937,21 @@ static uint32_t unpack_r11g11b10(tr *t, uint32_t texel) {
                                op2(t, SpvOpCompositeExtract, F, bb, 0), cf(t, 1.0f)}, 4);
 }
 
+/* The gathered component. The descriptor's DST_SEL applies before the gather: DMASK names a
+ * component of the swizzled texel, as Vulkan gathers through a swizzled view. Little Nightmares'
+ * upscaler gathers R, G and B separately from a BGRA image (selects Z,Y,X,W); without the
+ * swizzle red and blue came out exchanged. *constant is set (0 or 1) for a 0/1 select. */
+static uint32_t gather_component(const sh_site_shape *sh, uint32_t dmask, int *constant) {
+    uint32_t comp = 0;
+    while (comp < 3 && !((dmask >> comp) & 1)) comp++;
+    *constant = -1;
+    if (sh->dst_sel[0] == SH_DST_SEL_DYNAMIC) return comp;
+    uint32_t s = sh->dst_sel[comp];
+    if (s >= 4) return s - 4;
+    if (s <= 1) *constant = (int)s;
+    return comp;
+}
+
 /* image_sample / image_gather4 variants by their suffix (_c compare, _d derivatives, _b bias,
  * _l lod, _lz lod 0, _cl lod clamp, _o offsets). Address registers come in the hardware's order:
  * offsets, bias, compare value, derivatives (x then y), coordinates, lod, clamp. The clamp is
@@ -3944,8 +4002,13 @@ static int sample_variant(tr *t, const rdna2_inst *in, int site, uint32_t simg, 
     }
     uint32_t stype = f_c ? t->t_v4f : rtype, res;
     if (gather) {
-        uint32_t comp = 0;
-        while (comp < 3 && !((in->dmask >> comp) & 1)) comp++;
+        int constant;
+        uint32_t comp = gather_component(sh, in->dmask, &constant);
+        if (constant >= 0 && !f_c) { /* a 0/1 select: the four texels are that constant */
+            uint32_t v = cu(t, constant ? (kind ? 1u : 0x3F800000u) : 0u), vals1[4] = {v, v, v, v};
+            write_texels(t, in, vals1, 4, kind);
+            return 1;
+        }
         res = op3(t, SpvOpImageGather, stype, simg, coord, spv_const_i32(&t->b, (int32_t)comp));
     } else if (f_d) {
         uint32_t gv = three ? spv_type_vector(&t->b, F, 3) : t->t_v2f, n = three ? 3 : 2;
@@ -4156,9 +4219,8 @@ static void image_op(tr *t, const rdna2_inst *in, uint32_t op, int site) {
          * Gather keeps the four texels separate; compare each before D16 packing.
          * Host views contain one mip, so both forms gather from that level. */
         bool offset = in->name[strlen(in->name) - 1] == 'o';
-        uint32_t ref_index = offset ? 1 : 0, comp = 0;
-        while (!((in->dmask >> comp) & 1))
-            comp++;
+        int constant; /* a depth texel has one channel: a 0/1 select keeps the gather of it */
+        uint32_t ref_index = offset ? 1 : 0, comp = gather_component(sh, in->dmask, &constant);
         uint32_t ref = fbits(t, get_v(t, addr[ref_index]));
         /* 2D arrays (cascaded shadow maps): the slice follows XY */
         uint32_t coord = sample_coord(t, site, in, get_v(t, addr[ref_index + 1]),
@@ -4193,8 +4255,13 @@ static void image_op(tr *t, const rdna2_inst *in, uint32_t op, int site) {
                 !strcmp(in->name, "image_gather4") || !strcmp(in->name, "image_gather4_o"))) {
         /* the dmask bit picks the component; the four texels come back in x, y, z, w */
         bool o = in->name[strlen(in->name) - 1] == 'o';
-        uint32_t c0 = o ? 1 : 0, comp = 0;
-        while (comp < 3 && !((in->dmask >> comp) & 1)) comp++;
+        int constant;
+        uint32_t c0 = o ? 1 : 0, comp = gather_component(sh, in->dmask, &constant);
+        if (constant >= 0) { /* a 0/1 select: the four texels are that constant */
+            uint32_t v = cu(t, constant ? (kind ? 1u : 0x3F800000u) : 0u), vals1[4] = {v, v, v, v};
+            write_texels(t, in, vals1, 4, kind);
+            return;
+        }
         uint32_t coord = sample_coord(t, site, in, get_v(t, addr[c0]), get_v(t, addr[c0 + 1]), nc == 3 ? get_v(t, addr[c0 + 2]) : 0);
         if (o) {
             uint32_t w = get_v(t, addr[0]);
@@ -4284,23 +4351,29 @@ static void image_op(tr *t, const rdna2_inst *in, uint32_t op, int site) {
             }
             comps[k] = kind == 1 ? v : kind == 2 ? ibits(t, v) : fbits(t, v);
         }
-        /* Narrow movie planes can carry their physical channels in other data slots
-         * (R8 with selects 0,0,0,X carries luma in w). Keep that routing bounded to
-         * one/two-channel formats. Extending it to full RGBA permutations regressed
-         * the existing BGRA byte-copy path; those keep the established store order
-         * pending a hardware oracle for the complete channel-routing rules. */
+        /* The descriptor's DST_SEL works backwards on a store: memory channel X takes
+         * the component whose select is X. Narrow movie planes carry their physical
+         * channel in another data slot (R8 with selects 0,0,0,X carries luma in w),
+         * and a four-channel image with selects Z,Y,X,W is a BGRA image: Little
+         * Nightmares' tonemap compute shader stores RGBA into one that the final
+         * copy samples with those selects (stored in order, red and blue reached
+         * the screen exchanged). A wide format's channel no select names keeps the
+         * component of its own slot. */
         bool identity = sh->dst_sel[0] == 4 && sh->dst_sel[1] == 5 && sh->dst_sel[2] == 6 && sh->dst_sel[3] == 7;
         bool any = false;
         for (uint32_t k = 0; k < 4; k++) any |= sh->dst_sel[k] >= 4;
-        if (!identity && any && sh->img_components && sh->img_components <= 2) {
+        if (!identity && any && sh->img_components) {
+            bool narrow = sh->img_components <= 2;
             uint32_t mem[4];
             for (uint32_t m = 0; m < 4; m++) {
                 mem[m] = 0;
                 for (uint32_t k = 0; k < 4 && !mem[m]; k++)
                     if (sh->dst_sel[k] == 4 + m) mem[m] = comps[k];
-                if (!mem[m]) {
+                if (!mem[m] && narrow) {
                     uint32_t d = cu(t, 0);
                     mem[m] = kind == 1 ? d : kind == 2 ? ibits(t, d) : fbits(t, d);
+                } else if (!mem[m]) {
+                    mem[m] = comps[m];
                 }
             }
             memcpy(comps, mem, sizeof(mem));
@@ -4530,7 +4603,9 @@ static void export_op(tr *t, const rdna2_inst *in) {
         uint32_t c[4], type = kind == 2 ? t->t_i32 : t->t_u32;
         uint32_t format = (t->info->ps_col_format >> (4 * tgt)) & 15u;
         if (in->exp_compr && (format < 4 || format > 8)) {
-            fail(t, "unsupported compressed color export format");
+            char what[96];
+            snprintf(what, sizeof(what), "unsupported compressed color export format %u (MRT %u, kind %u)", format, tgt, kind);
+            fail(t, what);
             return;
         }
         for (uint32_t k = 0; k < 4; k++) {
@@ -5003,7 +5078,8 @@ static void ds_op(tr *t, const rdna2_inst *in, int site) {
         return;
     }
     if (in->op == 0x14) return; /* ds_nop needs no storage */
-    if (!t->lds && in->op != 0x35 && !(t->spill_count && (in->op == 0xB0 || in->op == 0xB1))) {
+    bool lane_spill = t->lane_spill && !t->lds && (in->op == 0x0D || in->op == 0x36);
+    if (!t->lds && in->op != 0x35 && !(t->spill_count && (in->op == 0xB0 || in->op == 0xB1 || lane_spill))) {
         fail(t, "LDS outside compute shaders");
         return;
     }
@@ -5048,13 +5124,13 @@ static void ds_op(tr *t, const rdna2_inst *in, int site) {
         set_v(t, dst, sel(t, U, lane_active(t, idx), value, cu(t, 0)));
         return;
     }
-    if ((hw == 0xB0 || hw == 0xB1) && !t->lds) { /* M0 is the same at the write and the read */
+    if ((hw == 0xB0 || hw == 0xB1 || lane_spill) && !t->lds) { /* M0 / lane * 4 the same at the write and the read */
         uint32_t var = t->spill ? t->spill[off] : 0;
         if (!var) {
             fail(t, "LDS spill offset was not declared");
             return;
         }
-        if (hw == 0xB1) {
+        if (hw == 0xB1 || hw == 0x36) {
             set_v(t, dst, ld(t, U, var));
             return;
         }
@@ -5518,85 +5594,9 @@ static bool sf_range(sf_state *s, uint32_t a, uint32_t b, const sf_loop *loop) {
  * through the merge that follows). */
 static void sf_dead_block(sf_state *s) { spv_label(&s->t->b, spv_id(&s->t->b)); }
 
-/* A waterfall loop [h, j] that one lane per invocation runs exactly once:
- *   h:   v_readfirstlane_b32 sX, vY
- *        v_cmpx_eq_u32 sX, vY          exec: the lanes holding the first lane's value
- *        ... (no branch, no other write to exec or S)
- *        s_andn2_b64 S, S, exec        the lanes still to do
- *        ... (vector ALU only: SCC stays)
- *        s_mov_b64 exec, S
- *   j:   s_cbranch_scc1 / s_cbranch_execnz h
- * entered with S equal to exec (s_mov_b64 S, exec; or exec and S both moved from X).
- * Without a full wave the lane reads its own value, so the compare keeps exec and S & ~exec
- * is 0: the loop ends after its first pass. Preserving many such loops in SPIR-V
- * can take minutes to compile on affected drivers. */
-static bool sf_waterfall_once(const tr *t, uint32_t h, uint32_t j) {
-    const sh_program *p = t->p;
-    if (t->full_wave32 || t->full_wave64 || h < 2 || j < h + 4) return false;
-    if (p->ops[j] != SH_OP_S_CBRANCH_SCC1 && p->ops[j] != SH_OP_S_CBRANCH_EXECNZ) return false;
-    const rdna2_inst *rf = &p->insts[h], *cmp = &p->insts[h + 1], *mov = &p->insts[j - 1];
-    if (p->ops[h] != SH_OP_V_READFIRSTLANE_B32 || p->ops[h + 1] != SH_OP_V_CMPX || cmp->enc != RDNA2_ENC_VOPC ||
-        !cmp->name || strncmp(cmp->name, "v_cmpx_eq_u32", 13))
-        return false;
-    uint32_t sx = (rf->dst - RDNA2_OP_VGPR) & 0x7F, vy = rf->src[0];
-    if (vy < RDNA2_OP_VGPR || !((cmp->src[0] == sx && cmp->src[1] == vy) || (cmp->src[0] == vy && cmp->src[1] == sx)))
-        return false;
-    if (p->ops[j - 1] != SH_OP_S_MOV_B64 || mov->dst != RDNA2_OP_EXEC_LO) return false;
-    uint32_t sreg = mov->src[0];
-    if (sreg + 1 >= RDNA2_OP_EXEC_LO || (sreg & 1)) return false;
-    /* The first-lane read must preserve both halves of the saved EXEC mask. */
-    if (sx == sreg || sx == sreg + 1) return false;
-    uint32_t andn2 = 0;
-    for (uint32_t i = h + 2; i < j - 1; i++) {
-        const rdna2_inst *in = &p->insts[i];
-        if (is_branch_op(p->ops[i]) || p->ops[i] == SH_OP_S_SWAPPC_B64 || p->ops[i] == SH_OP_S_BARRIER ||
-            p->ops[i] == SH_OP_S_ENDPGM || p->ops[i] == SH_OP_S_CODE_END)
-            return false;
-        if (p->ops[i] == SH_OP_S_ANDN2_B64 && in->dst == sreg && in->src[0] == sreg && in->src[1] == RDNA2_OP_EXEC_LO) {
-            if (andn2) return false;
-            andn2 = i;
-            continue;
-        }
-        for (uint32_t r = 0; r < 2; r++)
-            if (sh_barrier_writes_s(p, i, RDNA2_OP_EXEC_LO + r) || sh_barrier_writes_s(p, i, sreg + r)) return false;
-        bool valu = in->enc == RDNA2_ENC_VOP1 || in->enc == RDNA2_ENC_VOP2 || in->enc == RDNA2_ENC_VOP3;
-        if (andn2 && p->ops[j] == SH_OP_S_CBRANCH_SCC1 && !valu) return false; /* SCC from the s_andn2 */
-    }
-    if (!andn2) return false;
-    /* entered only by falling through (the back edge aside), S equal to exec */
-    for (uint32_t i = 0; i < p->count; i++)
-        if (i != j && is_branch_op(p->ops[i]) && (uint32_t)p->target[i] + 2u > h && p->target[i] <= j) return false;
-    /* back from h over vector ALU code: the last writes of S and exec are moves of exec, or of one X */
-    uint32_t s_src = 0, exec_src = 0;
-    bool s_found = false, exec_found = false;
-    for (uint32_t k = h; k-- > 0 && k + 8 >= h && !(s_found && exec_found);) {
-        const rdna2_inst *in = &p->insts[k];
-        if (is_branch_op(p->ops[k])) return false;
-        for (uint32_t i = 0; i < p->count; i++)
-            if (is_branch_op(p->ops[i]) && p->target[i] == k + 1 && k + 1 < h) return false;
-        bool to_s = sh_barrier_writes_s(p, k, sreg) || sh_barrier_writes_s(p, k, sreg + 1);
-        bool to_exec = sh_barrier_writes_s(p, k, RDNA2_OP_EXEC_LO) || sh_barrier_writes_s(p, k, RDNA2_OP_EXEC_HI);
-        if (to_s || to_exec) {
-            if (p->ops[k] != SH_OP_S_MOV_B64 || (to_s && to_exec)) return false;
-            if (to_s && !s_found) s_found = true, s_src = in->src[0];
-            if (to_exec && !exec_found) exec_found = true, exec_src = in->src[0];
-            if (s_found && s_src == RDNA2_OP_EXEC_LO && !exec_found) return true; /* S = exec, exec kept since */
-            continue;
-        }
-        bool valu = in->enc == RDNA2_ENC_VOP1 || in->enc == RDNA2_ENC_VOP2 || in->enc == RDNA2_ENC_VOP3;
-        if (!valu) return false;
-        /* the moved value must not change between the two moves */
-        if ((s_found || exec_found) && (sh_barrier_writes_s(p, k, s_found ? s_src : exec_src) ||
-                                        sh_barrier_writes_s(p, k, (s_found ? s_src : exec_src) + 1)))
-            return false;
-    }
-    return s_found && exec_found && s_src == exec_src && s_src + 1 < RDNA2_OP_EXEC_LO && s_src != sreg &&
-           s_src + 1 != sreg && s_src != sreg + 1;
-}
-
 static bool sf_loop_at(sf_state *s, uint32_t h, uint32_t j, const sf_loop *outer) {
+    (void)outer;
     tr *t = s->t;
-    if (sf_waterfall_once(t, h, j)) return sf_range(s, h, j, outer); /* its body once, no loop */
     spv_builder *b = &t->b;
     uint32_t header = 0, body = 0, cont = 0, merge = 0, count = s->count;
     if (s->emit) {
@@ -6270,9 +6270,24 @@ bool sh_translate(const sh_program *p, const sh_stage_info *info, const sh_site_
     t->ok = true;
     t->flat_apertures=sh_flat_apertures(p);
     t->barrier_exec = true;
-    uint32_t relative_slots = 0;
+    uint32_t relative_slots = 0, vgpr_top = 0; /* vgpr_top: one past the highest register an operand names */
     for(uint32_t i=0;i<p->count;i++) {
         const rdna2_inst *q=&p->insts[i];
+        {
+            uint16_t codes[4] = {q->dst, q->src[0], q->src[1], q->src[2]};
+            for (uint32_t k = 0; k < 4; k++)
+                if (codes[k] >= RDNA2_OP_VGPR && codes[k] < RDNA2_OP_VGPR + 256)
+                    vgpr_top = PS5C_MAX(vgpr_top, (uint32_t)(codes[k] - RDNA2_OP_VGPR) + 2);
+            if (q->enc == RDNA2_ENC_DS || q->enc == RDNA2_ENC_MUBUF || q->enc == RDNA2_ENC_MTBUF ||
+                q->enc == RDNA2_ENC_MIMG || q->enc == RDNA2_ENC_FLAT) {
+                vgpr_top = PS5C_MAX(vgpr_top, (uint32_t)q->vdata + 4);
+                vgpr_top = PS5C_MAX(vgpr_top, (uint32_t)q->vaddr + 12);
+                for (uint32_t k = 0; k < q->nsa_count && k < 12; k++)
+                    vgpr_top = PS5C_MAX(vgpr_top, (uint32_t)q->nsa_addr[k] + 1);
+            }
+            if (q->enc == RDNA2_ENC_EXP)
+                for (uint32_t k = 0; k < 4; k++) vgpr_top = PS5C_MAX(vgpr_top, (uint32_t)q->exp_src[k] + 1);
+        }
         if (p->ops[i] == SH_OP_V_MOVRELS_B32 || p->ops[i] == SH_OP_V_MOVRELSD_B32)
             relative_slots += 256 - ((q->src[0] - RDNA2_OP_VGPR) & 0xFF);
         if (p->ops[i] == SH_OP_V_MOVRELD_B32 || p->ops[i] == SH_OP_V_MOVRELSD_B32)
@@ -6564,6 +6579,19 @@ bool sh_translate(const sh_program *p, const sh_stage_info *info, const sh_site_
         /* Relative reads can access every input register, even if the shader
          * never uses its corresponding constant index in the body. */
         for (uint32_t n = 0; n < 256; n++) vreg(t, n);
+    } else if (relative_slots && info->stage != SH_STAGE_MESH && PS5C_ALIGN_UP(vgpr_top, 8) <= 192 &&
+               !getenv("PS5C_MOVREL_TREE")) {
+        /* A few relative accesses: a branch tree over all the registers the index can reach keeps some 250
+         * variables alive, and Intel spills them (Little Nightmares' radix sort: 40 ms a dispatch, 6 with
+         * this). The registers no operand names can only be reached through M0, so they go to a bank and
+         * the tree covers the named ones. PS5C_MOVREL_TREE=1: the tree over everything, as before. */
+        t->vgpr_split = PS5C_ALIGN_UP(vgpr_top, 8);
+        uint32_t type = spv_type_array(b, t->t_u32, cu(t, 256 - t->vgpr_split));
+        t->vgpr_array = spv_local_var(b, spv_type_pointer(b, SpvStorageClassFunction, type));
+        uint32_t zero = spv_id(b);
+        spv_emit(b, SPV_SEC_GLOBAL, SpvOpConstantNull, (uint32_t[]){type, zero}, 2);
+        spv_prologue_void(b, SpvOpStore, (uint32_t[]){t->vgpr_array, zero}, 2);
+        for (uint32_t n = t->vgpr_split; n < 256; n++) vreg(t, n); /* input registers there get their values */
     }
     if(t->wave_groups)t->wave_generation=spv_local_var(b,t->p_fn_u32);
     t->scc = spv_local_var(b, t->p_fn_bool);
@@ -6571,10 +6599,22 @@ bool sh_translate(const sh_program *p, const sh_stage_info *info, const sh_site_
         sreg(t,2);sreg(t,3);vreg(t,0);vreg(t,1);vreg(t,5);vreg(t,8);
     }
     sreg(t, RDNA2_OP_EXEC_LO);
+    if (uses_lds && !t->lds) { /* the PS4 spill pattern: only these accesses, and a lane index */
+        bool only = true, writes = false, mbcnt = false;
+        for (uint32_t i = 0; i < p->count; i++) {
+            const rdna2_inst *q = &p->insts[i];
+            if (q->name && !strncmp(q->name, "v_mbcnt_", 8)) mbcnt = true;
+            if (p->ops[i] != SH_OP_DS || q->gds || q->op == 0x14 || q->op == 0x35 || q->op == 0xB0 || q->op == 0xB1) continue;
+            only &= (q->op == 0x0D || q->op == 0x36) && ((uint32_t)q->offset & 0xFF) == 0;
+            writes |= q->op == 0x0D;
+        }
+        t->lane_spill = only && writes && mbcnt;
+    }
     for (uint32_t i = 0; i < p->count && uses_lds && !t->lds; i++) {
         const rdna2_inst *q = &p->insts[i];
         uint32_t off = (uint32_t)q->offset & 0xFFFF;
-        if (p->ops[i] != SH_OP_DS || q->gds || (q->op != 0xB0 && q->op != 0xB1)) continue;
+        bool lane = t->lane_spill && (q->op == 0x0D || q->op == 0x36);
+        if (p->ops[i] != SH_OP_DS || q->gds || (q->op != 0xB0 && q->op != 0xB1 && !lane)) continue;
         /* Allocate host lookup metadata only for these shaders. Every
          * distinct 16-bit immediate gets its own per-invocation variable;
          * no oversized GPU LDS/private array and no sixteen-slot ceiling. */

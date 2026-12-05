@@ -168,6 +168,12 @@ int main(void) {
             }
     }
 
+    /* Thin slices of SW_64KB_R_X rotate the pipe (bits 8-11) by the slice number reversed:
+     * 8, 4, 12, 2 measured on slices 1-4 of 3D textures. Not established for other modes. */
+    CHECK(std_slice_xor(27, 0) == 0 && std_slice_xor(27, 1) == 0x800 && std_slice_xor(27, 2) == 0x400);
+    CHECK(std_slice_xor(27, 3) == 0xC00 && std_slice_xor(27, 4) == 0x200 && std_slice_xor(27, 15) == 0xF00);
+    CHECK(std_slice_xor(27, 16) == 0 && std_slice_xor(9, 3) == 0 && std_slice_xor(GCN_SW_2D_THIN, 3) == 0);
+
     /* SW_4KB_S, 32 bpp (a 32x32 block): byte bits 2-11 = x0 x1 y0 y1 y2 x2 y3 x3 y4 x4 */
     uint32_t bw, bh, bytes;
     std_block(5, 4, &bw, &bh, &bytes);

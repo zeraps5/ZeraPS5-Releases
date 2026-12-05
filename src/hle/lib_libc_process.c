@@ -9,6 +9,8 @@
 #include "hle/guest_printf.h"
 #include "hle/hle.h"
 #include "loader/nid.h"
+#include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -778,6 +780,100 @@ static void time_(hle_call *c) {
     }
     hle_ret_u64(c, (uint64_t)seconds);
 }
+/* struct tm: nine ints, long tm_gmtoff (+40), char *tm_zone (+48) */
+#define GUEST_TM_SIZE 56
+static bool fill_tm(hle_call *c, guest_addr t_addr, bool local, guest_addr out, guest_addr zone) {
+    int64_t t64;
+    if (!out || !gmem_read(c->mem, t_addr, &t64, 8)) return false;
+    time_t t = (time_t)t64;
+    struct tm r;
+    int64_t gmtoff = 0;
+#ifdef _WIN32
+    if ((local ? localtime_s(&r, &t) : gmtime_s(&r, &t)) != 0) return false;
+    if (local) {
+        struct tm copy = r;
+        gmtoff = (int64_t)_mkgmtime(&copy) - t64;
+    }
+#else
+    if (!(local ? localtime_r(&t, &r) : gmtime_r(&t, &r))) return false;
+    gmtoff = local ? r.tm_gmtoff : 0;
+#endif
+    uint8_t g[GUEST_TM_SIZE] = {0};
+    int32_t v[9] = {r.tm_sec, r.tm_min, r.tm_hour, r.tm_mday, r.tm_mon, r.tm_year, r.tm_wday, r.tm_yday, r.tm_isdst};
+    memcpy(g, v, sizeof(v));
+    memcpy(g + 40, &gmtoff, 8);
+    memcpy(g + 48, &zone, 8);
+    return gmem_write(c->mem, out, g, sizeof(g));
+}
+/* localtime/gmtime share one buffer, as the C library's do: the tm, then the
+ * zone names "UTC" (gmtime) and "" (the local zone, unnamed here) */
+static guest_addr tm_buffer(hle_call *c) {
+    static guest_addr buf;
+    guest_addr b = __atomic_load_n(&buf, __ATOMIC_ACQUIRE);
+    if (b) return b;
+    guest_addr fresh = allocate(c, 128, 16);
+    if (!fresh) return 0;
+    gmem_write(c->mem, fresh + 64, "UTC", 4);
+    guest_addr expected = 0;
+    if (!__atomic_compare_exchange_n(&buf, &expected, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return expected;
+    return fresh;
+}
+static void time_conv(hle_call *c, bool local, bool reentrant) {
+    guest_addr out = reentrant ? hle_arg_ptr(c, 1) : tm_buffer(c);
+    guest_addr names = reentrant ? 0 : out;
+    if (!fill_tm(c, hle_arg_ptr(c, 0), local, out, names ? names + (local ? 72 : 64) : 0)) {
+        error(c, 75); /* EOVERFLOW */
+        hle_ret_u64(c, 0);
+        return;
+    }
+    hle_ret_u64(c, out);
+}
+static void localtime_(hle_call *c) { time_conv(c, true, false); }
+static void localtime_r_(hle_call *c) { time_conv(c, true, true); }
+static void gmtime_(hle_call *c) { time_conv(c, false, false); }
+static void gmtime_r_(hle_call *c) { time_conv(c, false, true); }
+
+/* long long llrint(double), long lrint(double): the current rounding (nearest) */
+static void llrint_(hle_call *c) {
+    double d;
+    memcpy(&d, &c->a->xmm[0][0], 8);
+    hle_ret_u64(c, (uint64_t)llrint(d));
+}
+static void llrintf_(hle_call *c) {
+    float f;
+    memcpy(&f, &c->a->xmm[0][0], 4);
+    hle_ret_u64(c, (uint64_t)llrintf(f));
+}
+/* ldiv_t ldiv(long, long) / lldiv: {quot, rem} in rax:rdx; div_t div(int, int): both in rax */
+static void ldiv_(hle_call *c) {
+    int64_t n = (int64_t)hle_arg(c, 0), d = (int64_t)hle_arg(c, 1);
+    bool ok = d && !(n == INT64_MIN && d == -1);
+    c->a->ret[0] = ok ? (uint64_t)(n / d) : 0;
+    c->a->ret[1] = ok ? (uint64_t)(n % d) : 0;
+}
+static void div_(hle_call *c) {
+    int32_t n = hle_arg_s32(c, 0), d = hle_arg_s32(c, 1);
+    bool ok = d && !(n == INT32_MIN && d == -1);
+    uint32_t q = ok ? (uint32_t)(n / d) : 0, r = ok ? (uint32_t)(n % d) : 0;
+    hle_ret_u64(c, (uint64_t)q | (uint64_t)r << 32);
+}
+/* int strerror_r(int errnum, char *buf, size_t len) */
+static void strerror_r_(hle_call *c) {
+    int code = hle_arg_s32(c, 0);
+    guest_addr buf = hle_arg_ptr(c, 1);
+    uint64_t len = hle_arg(c, 2);
+    const char *text = error_message(code);
+    size_t n = strlen(text);
+    if (!buf || !len) {
+        hle_ret_s32(c, 34); /* ERANGE */
+        return;
+    }
+    size_t put = n < len ? n : (size_t)len - 1;
+    gmem_write(c->mem, buf, text, put);
+    gmem_write(c->mem, buf + put, "", 1);
+    hle_ret_s32(c, put < n ? 34 : strcmp(text, "Unknown error") ? 0 : 22);
+}
+
 static void srand_(hle_call *c) {
     struct libc_state *s = state(c->rt);
     if (s) {
@@ -932,6 +1028,18 @@ static const hle_export exports[] = {
     E("feof", feof_),
     E("clearerr", clearerr_),
     E("time", time_),
+    E("localtime", localtime_),
+    E("localtime_r", localtime_r_),
+    E("gmtime", gmtime_),
+    E("gmtime_r", gmtime_r_),
+    E("llrint", llrint_),
+    E("lrint", llrint_),
+    E("llrintf", llrintf_),
+    E("lrintf", llrintf_),
+    E("ldiv", ldiv_),
+    E("lldiv", ldiv_),
+    E("div", div_),
+    E("strerror_r", strerror_r_),
     E("srand", srand_),
     E("rand", rand_),
     E("qsort", qsort_),

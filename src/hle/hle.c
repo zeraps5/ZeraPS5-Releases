@@ -80,6 +80,7 @@ ps5c_err hle_registry_init(void) {
     hle_register_ult();
     hle_register_platform();
     hle_register_psml();
+    hle_register_agc();
     hle_register_json2();
     hle_register_rtc();
     hle_register_net_offline();

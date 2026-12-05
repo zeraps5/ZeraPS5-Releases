@@ -139,6 +139,17 @@ static void test_waitcnt_and_vop2_changes(void) {
     const uint32_t add[] = {(37u << 25) | (2u << 9) | 0x101u, 0xbf810000u};
     CHECK_EQ_U64(gcn_to_rdna2(add, 2, NULL, 0, out, 8, NULL), 3);
     CHECK(rdna2_decode(out, 3, &in) && !strcmp(in.name, "v_add_co_u32") && in.sdst == 106);
+    /* v_readlane_b32 s24, v0, 31 and v_writelane_b32 v3, s5, 7 in GCN's VOP2 form (Jujutsu Kaisen
+     * Cursed Clash): VOP3 in RDNA2, the lane select a scalar operand (inline 31: 0x9f). The decoder
+     * leaves readlane's SGPR destination in its VDST field (dst & 0xFF). */
+    const uint32_t rl[] = {0x02313f00u, 0xbf810000u};
+    CHECK_EQ_U64(gcn_to_rdna2(rl, 2, NULL, 0, out, 8, NULL), 3);
+    CHECK(rdna2_decode(out, 3, &in) && in.enc == RDNA2_ENC_VOP3 && !strcmp(in.name, "v_readlane_b32"));
+    CHECK((in.dst & 0xFF) == 24 && in.src[0] == 0x100 && in.src[1] == 0x9f);
+    const uint32_t wl[] = {(2u << 25) | (3u << 17) | (135u << 9) | 5u, 0xbf810000u};
+    CHECK_EQ_U64(gcn_to_rdna2(wl, 2, NULL, 0, out, 8, NULL), 3);
+    CHECK(rdna2_decode(out, 3, &in) && in.enc == RDNA2_ENC_VOP3 && !strcmp(in.name, "v_writelane_b32"));
+    CHECK(in.dst == 0x103 && in.src[0] == 5 && in.src[1] == 135);
     /* a call without its fetch shader is refused */
     gcn_error err = {0};
     const uint32_t call[] = {0xbe802100u, 0xbf810000u};

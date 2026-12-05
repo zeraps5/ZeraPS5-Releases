@@ -1,56 +1,54 @@
+<p align="center"><img src="docs/img/zeraps5-logo.png" alt="ZeraPS5" width="240"></p>
+
 # ZeraPS5
 
-<p>
-  <img src="docs/zeraps5-logo.png" alt="ZeraPS5" width="240" align="middle" />
-  &nbsp;
-  <img src="docs/zeraps5-mascot.png" alt="ZeraPS5 capybara mascot" width="64" align="middle" />
-</p>
+Experimental PlayStation 5 emulation for Windows x64, maintained by **metallrockdev**.
 
-[![Windows application downloads (latest release)](docs/downloads.svg)](https://github.com/zeraps5/ZeraPS5-Releases/releases/latest)
+## Version 0.1.1 build 984
 
-*Windows application ZIP downloads for the latest release, including updates and tests; not unique users. Updated automatically on an hourly schedule and after a release. GitHub may delay refreshes or cache the image.*
+Version 0.1.1 includes the Vulkan resource paths and fallbacks, native memory/fiber safety fixes, older-CPU compatibility and the compact F10 diagnostics. It remains experimental. Game results retain their tested build and hardware; see [compatibility](COMPATIBILIDADE.md) and [candidate validation](dist/docs/VALIDACAO.txt).
 
-**[Download the latest Windows build](https://github.com/zeraps5/ZeraPS5-Releases/releases/latest)** · **[Browse source](src/)** · **[Build and contribute](CONTRIBUTING.md)** · **[Game compatibility](COMPATIBILITY.md)**
+## Build 984 downloads and corresponding source
 
-## Download and run
+The Windows program and its corresponding modified source are provided as **two highlighted downloads in the same release**:
 
-**Current release: v0.1.1-b1216.**
+- **[Download for Windows](https://github.com/zeraps5/ZeraPS5-Releases/releases/download/v0.1.1-b984/ZeraPS5-v0.1.1-b984-win64.zip)**
+- **[Download source code](https://github.com/zeraps5/ZeraPS5-Releases/releases/download/v0.1.1-b984/ZeraPS5-v0.1.1-b984-win64-source.zip)**
 
-**b1216 launcher output fix.** The GTA VI setup menu fills the window when the launcher opens the game with 4K VideoOut. [Release notes](https://github.com/zeraps5/ZeraPS5-Releases/releases/tag/v0.1.1-b1216).
+These links are tied to build 984 and become available when the reviewed release is published. The last public baseline used in this validation is [build 898](https://github.com/zeraps5/ZeraPS5-Releases/releases/tag/v0.1.0-b898). Check the [release page](https://github.com/zeraps5/ZeraPS5-Releases/releases) for currently published downloads and SHA-256 checksums.
 
-**KAGE: Shadow of the Ninja reached 60 FPS on a third-generation Intel Core i5 (Ivy Bridge)** in a project test reported on 24 November 2026. [Older CPU test and instruction compatibility](COMPATIBILITY.md#older-cpu-test).
+The versioned source asset contains the actual modified sources for this build. The automatically generated source archives on the release page describe the distribution repository. Use the versioned source asset for the emulator sources. The Windows package also contains the same source snapshot, FFmpeg source, application relink objects and response files under `sources/`.
 
-**Latest recorded gameplay:** Quake reached the first map at approximately 33–37 FPS on Intel Iris Xe in a 23 November development session. The compatibility list gives the scope and hardware of every record, including earlier runs of Sonic Origins Plus, Sonic Superstars and Quake II.
+## What to expect
 
-- [Latest release, downloads, and release notes](https://github.com/zeraps5/ZeraPS5-Releases/releases/latest)
-- [Download for Windows x64 — build 1216](https://github.com/zeraps5/ZeraPS5-Releases/releases/download/v0.1.1-b1216/ZeraPS5-v0.1.1-b1216-win64.zip)
-- [Download matching source — build 1216](https://github.com/zeraps5/ZeraPS5-Releases/releases/download/v0.1.1-b1216/ZeraPS5-v0.1.1-b1216-win64-source.zip)
+ZeraPS5 is experimental. Results depend on the game version, emulator build, settings, scene and hardware. See the [compatibility list](https://github.com/zeraps5/ZeraPS5-Releases/blob/main/COMPATIBILITY.md) for each game's last documented tested version.
 
-1. Download the application ZIP above, rather than GitHub’s automatic source archive.
-2. Extract the ZIP to a short, writable folder (for example, `C:\ZeraPS5`) and open **ZeraPS5.exe**. Very long paths can exceed Windows extraction limits during updates.
-3. Read the included instructions, then add your own games and required console libraries.
+Build 898 adds direct PS5 fPKG loading and package-aware PlayGo status, reduces CPU/GPU synchronization work, improves texture and shader handling, and expands the launcher with play-time tracking, display modes, mod folders and shortcuts. PS4 package support is experimental and uses user-provided keys. See CHANGELOG.md and COMPATIBILIDADE.md for the recorded changes and tested scenes.
 
-## Game compatibility
+Compatibility records retain their original tested build, hardware and settings. The Last of Us Part I still produces black frames in the recorded test. Release validation is recorded alongside the versioned download.
 
-**b1216 passed 161 automated Windows checks.** [Package and updater validation](https://github.com/zeraps5/ZeraPS5-Releases/releases/tag/v0.1.1-b1216). Game records retain their tested revisions.
+## Run
 
-[Game compatibility and tested builds](COMPATIBILITY.md) — reviewed 25 November 2026, with dated Intel and RTX sessions, tested revisions where recorded, and the startup survey.
+Download the Windows ZIP, verify its checksum, extract it into a writable folder and run `ZeraPS5.exe`. Python, CMake and a compiler are not required to run the distributed executables.
 
-[Technical changelog](CHANGELOG.md) · [Contribute or report a result](CONTRIBUTING.md) · [Matching source revision and checksums](SOURCE-VERSION.txt)
+Read `LEIA-ME.txt`, `docs/LIMITACOES.txt`, `docs/REPORTING.txt` and the help document for your interface language. Configure your own game folders and libraries lawfully obtained from your console. Games, console modules, firmware, keys, saves and private settings are not distributed.
 
-Public distribution maintained by **Metallrock (metallrockdev)**.
+### In-game performance panel
 
-The default branch includes the b1216 emulator source and tests. The [release tag](https://github.com/zeraps5/ZeraPS5-Releases/tree/v0.1.1-b1216) identifies the exact packaged revision. The b984 source import includes the [source changelog](docs/source-changelog-b984.md). Releases published before the source import retain their original tags. For the exact source of a published build, use its versioned `*-source.zip` and the `sources/` materials in the Windows package.
+Press **F10** in the game window to show or hide the panel, or enable it in the launcher's general settings. It shows frame timing, CPU/GPU models, CPU use, RAM, committed memory, OS version, the GPU's supported Vulkan version (VK SUP) and output size. The compact text adapts to small windows.
 
-## Experimental software
+The 0.1.1 development build also substitutes unsupported guest instructions on Ivy Bridge-era x64/AVX CPUs. General settings offer automatic detection, a forced compatibility mode for testing, and an off switch. This does not replace the GPU's Vulkan requirements; see [older-CPU testing](dist/docs/TESTE-CPU-ANTIGA.md).
 
-ZeraPS5 is experimental. Compatibility, stability, and FPS are not guaranteed.
-Games, firmware, keys, and console modules are not included in the packages.
-Read `LEIA-ME.txt`, `docs/LIMITACOES.txt`, and `docs/RECOMPILAR.txt` inside the ZIP.
+RAM and commit distinguish system totals from the ZeraPS5 process. GPU usage is the Vulkan driver's estimate for this process; the driver budget and device-local heap capacity are shown separately. Integrated GPUs are labeled as shared memory. Unsupported measurements display N/A. Hardware counters refresh once per second while the panel is visible.
 
-## Licensing and credits
+## Build and contribute
 
-See [LICENSE](LICENSE) and [CREDITS.txt](CREDITS.txt). Packages include component licenses,
-corresponding source code, FFmpeg sources, and object files for relinking.
-Private development is kept separate from this distribution repository.
+See the [source repository](https://github.com/zeraps5/ZeraPS5) for contributions and the [rebuild instructions](dist/docs/RECOMPILAR.txt) for the distributed materials. Small, reproducible fixes, tests, documentation and compatibility reports are welcome.
+
+Use the matching versioned source archive for reproducible builds and patch preparation. The distribution repository does not replace that corresponding-source snapshot.
+
+## Credits and licenses
+
+See [LICENSE](LICENSE), [credits](dist/CREDITS.txt) and [component notices](dist/licenses/). Preserve upstream author credits and component licenses when modifying or redistributing these sources. FFmpeg licensing and corresponding sources are included with the distribution; see the rebuild instructions for relinking.
+
 ZeraPS5 is not affiliated with Sony.

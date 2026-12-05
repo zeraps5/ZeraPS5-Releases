@@ -208,6 +208,45 @@ static void test_eq_type_uses_low_data_word_not_ident(void) {
     CHECK(gmem_write(&mem,base+768,&event,sizeof(event)));
     CHECK((uint32_t)invoke("sceAgcDriverGetEqEventType",base+768,0,0)==0x4567006f);
 }
+static void test_agc_packets_without_firmware(void) {
+    const hle_export *nop = hle_find("libSceAgc", nid_hash_name("sceAgcCbNop"));
+    const hle_export *dispatch = hle_find("libSceAgc", nid_hash_name("sceAgcCbDispatch"));
+    CHECK(nop && dispatch);
+    CHECK(hle_find("libSceAgc", nid_hash_name("sceAgcInit_0090")));
+    CHECK(hle_find("libSceAgc", nid_hash_name("sceAgcGetRegisterDefaults2")));
+    CHECK(hle_find("libSceAgc", nid_hash_name("sceAgcGetRegisterDefaults2Internal")));
+    CHECK(hle_find("libSceAgc", nid_hash_name("sceAgcCbMemsetExclusive")));
+
+    guest_addr buffer = base + 0x300, commands = base + 0x400;
+    uint64_t state[] = {commands, commands + 9 * 4, commands, commands + 9 * 4, 0, 0, 0};
+    uint32_t sentinel = 0xabcdefab;
+    CHECK(gmem_write(&mem, buffer, state, sizeof(state)));
+    CHECK(gmem_write(&mem, commands + 9 * 4, &sentinel, sizeof(sentinel)));
+
+    hle_args args = {.gpr = {buffer, 4}};
+    hle_call call = {.a = &args, .mem = &mem};
+    nop->fn(&call);
+    CHECK(args.ret[0] == commands);
+    state[2] += 4 * 4;
+    CHECK(value(commands) == 0xc0021000);
+    uint64_t cursor;
+    CHECK(gmem_read(&mem, buffer + 0x10, &cursor, sizeof(cursor)) && cursor == state[2]);
+
+    args = (hle_args){.gpr = {buffer, 2, 3, 4, 0x8000}};
+    dispatch->fn(&call);
+    CHECK(args.ret[0] == state[2]);
+    const uint32_t expected[] = {0xc0031500, 2, 3, 4, 0x8041};
+    uint32_t packet[PS5C_ARRAY_COUNT(expected)];
+    CHECK(gmem_read(&mem, state[2], packet, sizeof(packet)));
+    CHECK(!memcmp(packet, expected, sizeof(expected)));
+    CHECK(gmem_read(&mem, buffer + 0x10, &cursor, sizeof(cursor)) && cursor == commands + 9 * 4);
+
+    dispatch->fn(&call);
+    CHECK(!args.ret[0]);
+    CHECK(gmem_read(&mem, buffer + 0x10, &cursor, sizeof(cursor)) && cursor == commands + 9 * 4);
+    CHECK(value(commands + 9 * 4) == sentinel);
+}
+
 int main(int argc, char **argv) {
     pal_init();
     if (hle_registry_init() != PS5C_OK)
@@ -221,6 +260,7 @@ int main(int argc, char **argv) {
                  &base) != PS5C_OK)
         return 2;
     const test_case cases[] = {
+        TEST_CASE(test_agc_packets_without_firmware),
         TEST_CASE(test_cross_queue_release_and_completion_prefix),
         TEST_CASE(test_multi_acbs_execute_in_order_and_reject_invalid_batch),
         TEST_CASE(test_semaphore_wait_allows_other_queue_to_signal),
