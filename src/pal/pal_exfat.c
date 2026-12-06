@@ -45,6 +45,7 @@ typedef struct volume {
     uint32_t nnodes, cap;
     pkg_inner *pkg;      /* a .pkg volume: reads go through its span decoder */
     pfs_volume *pfs;     /* a PFS image (.ffpfsc): reads go through it */
+    uint32_t pfs_exfat;  /* node + 1 of the exFAT image the PFS image holds: raw reads are its bytes */
     struct volume *next;
 } volume;
 struct exfat_file { volume *v; uint32_t id; uint64_t pos; pal_mutex *lock; };
@@ -110,6 +111,7 @@ void exfat_shutdown(void) {
 }
 static ps5c_err raw(volume *v, uint64_t off, void *buf, uint64_t n) {
     if (off > v->size || n > v->size - off) return PS5C_ERR_INVALID;
+    if (v->pfs_exfat) return pfs_volume_read(v->pfs, v->pfs_exfat - 1, buf, n, off);
     uint64_t got = 0;
     ps5c_err e = pal_file_pread(v->file, buf, n, off, &got);
     return e == PS5C_OK && got != n ? PS5C_ERR_IO : e;
@@ -164,7 +166,7 @@ static ps5c_err read_node(volume *v, const node *n, void *buf, uint64_t bytes, u
     if (off >= n->size) return PS5C_OK;
     bytes = PS5C_MIN(bytes, n->size - off);
     if (bytes > SIZE_MAX) return PS5C_ERR_OUT_OF_RANGE;
-    if (v->pfs) {
+    if (v->pfs && !v->pfs_exfat) {
         ps5c_err err = n->pfs_file ? pfs_volume_read(v->pfs, n->pfs_file - 1, buf, bytes, off) : PS5C_ERR_INVALID;
         if (!err && got) *got = bytes;
         return err;
@@ -461,17 +463,39 @@ static ps5c_err load_pfs(volume *v) {
         if (v->nodes[c].dir && equal_name(v, v->nodes[c].wide, "decrypted", 9)) v->decrypted_root = c;
     return PS5C_OK;
 }
+/* node + 1 of the one file below the PFS image's root that is an exFAT image
+ * (a game packed as PPSAxxxxx.exfat inside the .ffpfsc), 0 when the game is
+ * in the PFS tree itself */
+static uint32_t pfs_exfat_image(const pfs_volume *pfs) {
+    const pfs_image *t = pfs_volume_tree(pfs);
+    uint32_t found = 0;
+    for (uint32_t c = t->nodes[t->uroot].child; c; c = t->nodes[c].sibling) {
+        const pfs_node *n = &t->nodes[c];
+        if (n->dir ? !strcmp(n->name, "sce_sys") : !strcmp(n->name, "eboot.bin")) return 0;
+        size_t len = strlen(n->name);
+        if (!n->dir && len > 6 && !strcmp(n->name + len - 6, ".exfat")) {
+            if (found) return 0;
+            found = c + 1;
+        }
+    }
+    return found;
+}
 static ps5c_err load_volume(volume *v) {
     const char *dot = strrchr(v->path, '.');
     if (dot && ext_at(dot) == 4) return load_pkg(v);
     if (dot && ext_at(dot) == 7) { /* .ffpfsc: a PFS image, or else exFAT */
         ps5c_err err = pfs_volume_open(v->path, &v->pfs);
-        if (!err) return load_pfs(v);
-        if (err != PS5C_ERR_INVALID) return err;
+        if (!err) {
+            if (!(v->pfs_exfat = pfs_exfat_image(v->pfs))) return load_pfs(v);
+            v->size = pfs_volume_size(v->pfs, v->pfs_exfat - 1);
+            LOG_I(CORE, "PFS image %s holds the exFAT image %s", v->path, pfs_volume_tree(v->pfs)->nodes[v->pfs_exfat - 1].name);
+        } else if (err != PS5C_ERR_INVALID) return err;
     }
-    ps5c_err err = pal_file_open(v->path, PAL_FILE_READ, &v->file);
-    if (err) return err;
-    if ((err = pal_file_size(v->file, &v->size))) return err;
+    ps5c_err err = PS5C_OK;
+    if (!v->pfs_exfat) {
+        if ((err = pal_file_open(v->path, PAL_FILE_READ, &v->file))) return err;
+        if ((err = pal_file_size(v->file, &v->size))) return err;
+    }
     uint8_t b[512]; if ((err = raw(v, 0, b, sizeof(b)))) return err;
     if (memcmp(b+3, "EXFAT   ", 8) || rd_le16(b+510) != 0xaa55 || rd_le16(b+104) != 0x100 || b[108] < 9 || b[108] > 12 || (unsigned)b[108]+b[109] > 25 || !b[110] || b[110]>2) return PS5C_ERR_INVALID;
     uint64_t sector = 1ull << b[108], sectors = rd_le64(b+72);

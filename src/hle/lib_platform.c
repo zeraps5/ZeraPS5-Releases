@@ -308,6 +308,18 @@ static void hmd2_reprojection_buffer(hle_call *c) {
     c->a->ret[1] = 0x100;
 }
 
+/* The other {size, align} queries of the reprojection library, same convention
+ * (sizes as AnyPS5 documents the console's). Propagation: Paradise Hotel takes a
+ * 0-byte display buffer for out of memory without the display one. */
+static void size_align(hle_call *c, uint64_t size, uint64_t align) {
+    c->a->ret[0] = size;
+    c->a->ret[1] = align;
+}
+static void hmd2_display_buffer(hle_call *c) { size_align(c, 0x6000000, 0x10000); }
+static void hmd2_see_through_buffer(hle_call *c) { size_align(c, 0x1106000, 0x100); }
+static void hmd2_mirroring_display_buffer(hle_call *c) { size_align(c, 0x5FA0000, 0x10000); }
+static void hmd2_mirroring_work_memory(hle_call *c) { size_align(c, 0x4000, 0x100); }
+
 /* int sceHmd2GetDeviceInformation(info *, ...): no VR headset; the game's structure is left
  * as it is (its "not connected" state) */
 static void hmd2_device_information(hle_call *c) { hle_ret_s32(c, 0); }
@@ -427,6 +439,10 @@ static const hle_export k_exports[] = {
     HLE_FUNC_ENTRY("libSceAudioOut2", "sceAudioOut2UserGetSupportedAttributes", audio_out2_supported_attributes),
     HLE_FUNC_ENTRY("libSceHmd2", "sceHmd2GetDeviceInformation", hmd2_device_information),
     HLE_FUNC_ENTRY("libSceHmd2", "sceHmd2ReprojectionQueryBufferSizeAlign", hmd2_reprojection_buffer),
+    HLE_FUNC_ENTRY("libSceHmd2", "sceHmd2ReprojectionQueryDisplayBufferSizeAlign", hmd2_display_buffer),
+    HLE_FUNC_ENTRY("libSceHmd2", "sceHmd2ReprojectionQuerySeeThroughBufferSizeAlign", hmd2_see_through_buffer),
+    HLE_FUNC_ENTRY("libSceHmd2", "sceHmd2ReprojectionGetMirroringDisplayBufferSizeAlign", hmd2_mirroring_display_buffer),
+    HLE_FUNC_ENTRY("libSceHmd2", "sceHmd2ReprojectionGetMirroringWorkMemorySizeAlign", hmd2_mirroring_work_memory),
 };
 
 void hle_register_platform(void) { hle_register_table(k_exports, PS5C_ARRAY_COUNT(k_exports)); }

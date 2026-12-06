@@ -23,7 +23,7 @@ Legen Sie diese aus IHRER EIGENEN PS5 extrahierten und entschlüsselten Dateien 
   libSceAgc.sprx
   libScePsml.sprx      (PS5 Pro, PSSR)
 
-Einige Spiele benötigen diese Bibliotheken; der Launcher zeigt fehlende Bibliotheken an.
+Sie sind optional: Ohne sie verwendet der Emulator eigene Versionen.
 Sie kommen niemals mit dem Emulator und sollten nicht mit anderen teilt werden
 Menschen (kopieren zwischen Ihren eigenen PCs kann).
 Der in den Einstellungen gewählte Ordner hat Vorrang. Gefundene lokale Bibliotheken werden in Sammlungen unter system/modules/collections kopiert. Neue Sätze werden hinzugefügt, ohne Quellordner zu mischen oder Versionen zu überschreiben. Vollständige Kopien bleiben ohne das ursprüngliche Laufwerk verfügbar. Es werden keine Bibliotheken heruntergeladen.

@@ -3,6 +3,7 @@
 #include <stdlib.h>
 
 #include "base/json.h"
+#include "hle/hle.h"
 #include "loader/module_set.h"
 #include "loader/nid.h"
 #include "loader/nid_db.h"
@@ -387,7 +388,9 @@ static void test_resolution(void) {
     CHECK(r.kind == PROVIDER_LLE && r.policy == LIB_POLICY_HYBRID);
     r = module_set_resolve(ms, "libSceNgs2", nid_hash_name("sceNgs2NotExported"));
     CHECK(r.kind == PROVIDER_MISSING);
-    CHECK(module_set_get_policy(ms, "libSceAgc") == LIB_POLICY_HYBRID);
+    CHECK(module_set_get_policy(ms, "libSceAgc") == LIB_POLICY_AUTO);
+    r = module_set_resolve(ms, "libSceAgc", nid_hash_name("sceAgcGetRegisterDefaults2"));
+    CHECK(r.kind == PROVIDER_MISSING);
     CHECK(module_set_get_policy(ms, "libSceAgcDriver") == LIB_POLICY_HLE);
     /* libSceLibcInternal has no module here and "libc" isn't loaded: missing. */
     r = module_set_resolve(ms, "libSceLibcInternal", nid_hash_name("memcpy"));
@@ -550,6 +553,41 @@ static void test_static_profile(void) {
     fixture_teardown(&f);
 }
 
+static void test_partial_agc_provider(void) {
+    CHECK(hle_registry_init() == PS5C_OK);
+    for (unsigned mode = 0; mode < 3; mode++) {
+        sce_builder b;
+        sb_init(&b, ET_SCE_DYNEXEC);
+        sb_add_needed(&b, "libSceAgc", 1);
+        sb_add_import_lib(&b, "libSceAgc", 1);
+        if (mode != 0) sb_import(&b, "sceAgcCbDispatch", 1, 1, STT_FUNC);
+        if (mode == 2) sb_import(&b, "sceAgcUnknownTestOnly", 1, 1, STT_FUNC);
+        size_t size;
+        uint8_t *game = sb_build(&b, &size);
+        CHECK(game);
+        module_set ms;
+        module_set_init(&ms);
+        ms.hle_query = hle_query;
+        CHECK(module_set_add_buffer(&ms, "eboot.bin", game, size, true, NULL) == PS5C_OK);
+        CHECK(module_set_hle_covers_imports(&ms, "libSceAgc") == (mode == 1));
+
+        sb_init(&b, ET_SCE_DYNAMIC);
+        sb_set_module_info(&b, "libSceAgc", 1);
+        sb_add_export_lib(&b, "libSceAgc", 1);
+        sb_export(&b, "sceAgcCbDispatch", 1, 1, 0x100);
+        size_t module_size;
+        uint8_t *module = sb_build(&b, &module_size);
+        CHECK(module);
+        CHECK(module_set_add_buffer(&ms, "libSceAgc.sprx", module, module_size, false, NULL) == PS5C_OK);
+        uint64_t nid = nid_hash_name("sceAgcCbDispatch");
+        CHECK(module_set_resolve(&ms, "libSceAgc", nid).kind == PROVIDER_LLE);
+        module_set_free(&ms);
+        free(module);
+        free(game);
+    }
+    hle_registry_free();
+}
+
 int main(void) {
     pal_init();
     log_set_level_all(LOG_LVL_ERROR);
@@ -567,6 +605,7 @@ int main(void) {
         TEST_CASE(test_parse_truncation_never_crashes),
         TEST_CASE(test_parse_bitflips_never_crash),
         TEST_CASE(test_resolution),
+        TEST_CASE(test_partial_agc_provider),
         TEST_CASE(test_companion_libc),
         TEST_CASE(test_module_file_views),
         TEST_CASE(test_static_profile),

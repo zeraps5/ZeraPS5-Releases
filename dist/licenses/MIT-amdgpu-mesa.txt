@@ -1,0 +1,35 @@
+libSceAgc register default tables (src/hle/agc_regdefs_public.c and
+src/hle/agc_regdefs_public_cx.inc) are derived from the files below. The
+copyright lines are the ones in each file's own header.
+
+Linux kernel, amdgpu driver
+  drivers/gpu/drm/amd/amdgpu/clearstate_gfx10.h
+    Copyright 2019 Advanced Micro Devices, Inc.
+  drivers/gpu/drm/amd/include/asic_reg/gc/gc_10_3_0_offset.h
+  drivers/gpu/drm/amd/include/asic_reg/gc/gc_10_3_0_sh_mask.h
+    Copyright (C) 2019  Advanced Micro Devices, Inc.
+
+Mesa (SPDX-License-Identifier: MIT)
+  src/amd/common/ac_cmdbuf.c
+    Copyright 2012 Advanced Micro Devices, Inc.
+    Copyright 2024 Valve Corporation
+  src/amd/common/ac_shader_util.c
+    Copyright 2012 Advanced Micro Devices, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE COPYRIGHT HOLDER(S) OR AUTHOR(S) BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.

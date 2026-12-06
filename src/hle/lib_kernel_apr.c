@@ -120,7 +120,8 @@ static int resolve_one(hle_call *c, const char *guest, uint32_t *id_out, uint64_
         return err;
     pal_path_info info;
     if (pal_path_stat(host, &info) != PS5C_OK) {
-        LOG_D(KERNEL, "apr: '%s' not found", guest);
+        if (getenv("PS5C_LOG_APR") || getenv("PS5C_LOG_MISSING")) LOG_I(KERNEL, "apr: '%s' not found (%s)", guest, host);
+        else LOG_D(KERNEL, "apr: '%s' not found", guest);
         return E_NOENT;
     }
     pal_mutex_lock(g_lock);
@@ -172,6 +173,7 @@ static void resolve_common(hle_call *c, guest_addr prefix, guest_addr paths, uin
         return;
     }
     int first_error = 0;
+    int32_t resolved = 0;
     for (uint32_t i = 0; i < count; i++) {
         uint64_t p = 0;
         char rel[MAX_PATH_], full[MAX_PATH_ * 2];
@@ -189,6 +191,7 @@ static void resolve_common(hle_call *c, guest_addr prefix, guest_addr paths, uin
             gmem_write(c->mem, ids + (uint64_t)i * 4, &id, 4);
         if (sizes)
             gmem_write_u64(c->mem, sizes + (uint64_t)i * 8, size);
+        if (!err) resolved++;
         if (results) {
             int32_t r = err ? (int32_t)(0x80020000u | (uint32_t)err) : 0;
             gmem_write(c->mem, results + (uint64_t)i * 4, &r, 4);
@@ -199,10 +202,12 @@ static void resolve_common(hle_call *c, guest_addr prefix, guest_addr paths, uin
             break;
         }
     }
+    /* the ForEach forms give each path's result and return how many resolved
+     * (Trails through Daybreak II requires 1 for its one font config) */
     if (first_error)
         set_errno_ret(c, first_error);
     else
-        hle_ret_s32(c, 0);
+        hle_ret_s32(c, results ? resolved : 0);
 }
 
 static void resolve_to_ids(hle_call *c) {

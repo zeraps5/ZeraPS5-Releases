@@ -1493,15 +1493,18 @@ static const compat_site *find_trap(uint64_t pc) {
 
 /* CLZERO (0F 01 FC, AMD only): zeroes the 64-byte line holding [rax]. The PS5's Zen 2 has it, Intel hosts
  * fault. The usual loop `clzero; add rax,0x40; cmp rax,rcx; jb` is run whole in one go. */
+void x64_compat_count(const char *what, uint64_t *counter) {
+    uint64_t n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);
+    if (n == 1 || n == 1000 || n == 10000 || n == 100000 || !(n % 1000000))
+        LOG_I(CPU, "%s emulated %llu times", what, (unsigned long long)n);
+}
+
 static bool clzero_fault(pal_fault_info *info) {
     const uint8_t *p = (const uint8_t *)(uintptr_t)info->pc;
     if (p[0] != 0x0F || p[1] != 0x01 || p[2] != 0xFC) return false;
     static const uint8_t loop[] = {0x48, 0x83, 0xC0, 0x40, 0x48, 0x39, 0xC8, 0x72, 0xF4};
-    static bool logged;
-    if (!logged) {
-        logged = true;
-        LOG_I(CPU, "clzero emulated (first at %llx)", (unsigned long long)info->pc);
-    }
+    static uint64_t count;
+    x64_compat_count("clzero", &count);
     uint64_t rax = info->gpr[0], rcx = info->gpr[1];
     if (memcmp(p + 3, loop, sizeof(loop)) == 0) {
         do {

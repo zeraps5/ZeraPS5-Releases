@@ -23,7 +23,7 @@ Put these files, already extracted and decrypted from YOUR OWN PS5, in system\mo
   libSceAgc.sprx
   libScePsml.sprx      (PS5 Pro, PSSR)
 
-Some games require these libraries; the launcher lists any that are missing.
+They are optional: without them, the emulator uses its own versions.
 They NEVER come with the emulator and should not be shared with others
 people (copy between your own PCs can).
 The folder selected in Settings takes priority. Discovered local libraries are copied to collections in system/modules/collections. New sets are added without mixing source folders or overwriting versions. Complete copies remain available without the original drive. No libraries are downloaded.

@@ -403,6 +403,13 @@ static void rename_(hle_call *c) {
     hle_ret_s32(c, t ? 0 : SCE_KERNEL_ERROR_ESRCH);
 }
 
+/* void pthread_set_name_np(pthread_t thread, const char *name) */
+static void set_name_np(hle_call *c) {
+    guest_thread *t = thread_arg(c, 0);
+    if (t) hle_read_str(c, hle_arg_ptr(c, 1), t->name, sizeof(t->name));
+    hle_ret_s32(c, 0);
+}
+
 /* int scePthreadGetname(ScePthread thread, char name[32]) */
 static void get_name(hle_call *c) {
     guest_thread *t = thread_arg(c, 0);
@@ -588,6 +595,8 @@ static const hle_export k_exports[] = {
     POSIX_ENTRY("__pthread_cleanup_pop_imp", cleanup_pop),
     HLE_FUNC_ENTRY(K, "sceKernelIsStack", is_stack),
     HLE_FUNC_ENTRY(K, "scePthreadRename", rename_),
+    HLE_FUNC_ENTRY(K, "pthread_set_name_np", set_name_np),
+    HLE_FUNC_ENTRY("libScePosix", "pthread_set_name_np", set_name_np),
     HLE_FUNC_ENTRY(K, "scePthreadGetname", get_name),
     HLE_FUNC_ENTRY(K, "scePthreadYield", yield_),
     POSIX_ENTRY("pthread_yield", yield_),

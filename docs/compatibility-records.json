@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "reviewed": "2026-11-25",
-  "current_release": "v0.1.1-b1216",
-  "source_commit": "9823f93ad86adc21e06b51bb19fd7f9e92e47f9c",
+  "reviewed": "2026-12-05",
+  "current_release": "v0.1.1-b1238",
+  "source_commit": "3f4487a02ee53e571feb8dd2d6f6b9671b6f8e58",
   "records": [
     {
       "game": "Alone in the Dark 2 — PS1 classic",
@@ -118,6 +118,16 @@
         "game_version": "01.000.000",
         "stage": "Title",
         "observation": "Opening animation and PRESS ANY BUTTON. Gameplay not tested."
+      },
+      "latest_rtx_startup": {
+        "build": "b1238",
+        "date": "2026-12-05",
+        "gpu": "NVIDIA GeForce RTX 5060 Ti",
+        "stage": "Title and opening sequence",
+        "seconds": 80,
+        "external_agc_loaded": false,
+        "result": "The title prompt and opening sequence rendered.",
+        "evidence": "b1238-agc-startup"
       }
     },
     {
@@ -442,13 +452,23 @@
     },
     {
       "game": "Little Nightmares Enhanced Edition",
-      "title_id": "—",
+      "title_id": "PPSA10737",
       "hardware": "Core i5-1235U / Intel Iris Xe",
       "test": "Developer record updated 2026-11-01; per-run build not recorded",
       "stage": "Title",
       "notes": "About 3.5–4 FPS, GPU-limited. Ray-tracing paths are experimental opt-ins. Separate from the original Little Nightmares entry.",
       "section": "menu",
-      "evidence": "source-b898"
+      "evidence": "source-b898",
+      "latest_rtx_startup": {
+        "build": "b1238",
+        "date": "2026-12-05",
+        "gpu": "NVIDIA GeForce RTX 5060 Ti",
+        "stage": "Title",
+        "seconds": 100,
+        "external_agc_loaded": false,
+        "result": "The publisher logos and title prompt rendered.",
+        "evidence": "b1238-agc-startup"
+      }
     },
     {
       "game": "Wizard with a Gun",
@@ -1101,6 +1121,7 @@
     "candidate-011-rtx": "Dated RTX candidate runs on b974/b981, packaged source COMPATIBILIDADE.md and docs/colaboracao/RELEASE-CANDIDATE-0.1.1-2026-11-15.md; English summary in docs/release-candidate-b984.md. Actual tested builds retained.",
     "source-b984-developer": "Matching b984 source archive, COMPATIBILIDADE.md: dated Intel game records and the identified earlier RTX homebrew run. No new b984-package or notebook performance measurement inferred.",
     "b1152-source-development-records": "Matching b1152 source archive, COMPATIBILIDADE.md, 23 November 2026 Intel Iris Xe entries. The affected rows identify development sessions. The per-session commits are unrecorded.",
-    "development-main-2e382db-20261125": "Dated Intel Iris Xe development runs documented in COMPATIBILIDADE.md. Session-specific commits were not recorded. These are development observations and not tests of the b1191 ZIP."
+    "development-main-2e382db-20261125": "Dated Intel Iris Xe development runs documented in COMPATIBILIDADE.md. Session-specific commits were not recorded. These are development observations and not tests of the b1191 ZIP.",
+    "b1238-agc-startup": "https://github.com/zeraps5/ZeraPS5-Releases/releases/tag/v0.1.1-b1238"
   }
 }

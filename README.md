@@ -14,7 +14,7 @@
 
 ## Download and run
 
-**Current release: [v0.1.1-b1238](https://github.com/zeraps5/ZeraPS5-Releases/releases/tag/v0.1.1-b1238).**
+**Current release: v0.1.1-b1238.**
 
 **Built-in AGC rendering fixes.** KAGE reached its title screen and opening sequence. Little Nightmares Enhanced Edition reached its title screen. Both startup tests used an empty `system/modules` directory and the emulator’s built-in AGC implementation. [Test details](COMPATIBILITY.md#b1238-startup-tests-with-built-in-agc).
 

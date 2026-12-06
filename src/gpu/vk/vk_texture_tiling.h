@@ -208,6 +208,15 @@ static inline uint32_t gcn_layer_xor(uint32_t sw_mode, uint32_t bpe, uint32_t la
     return (((g->banks / 2 - 1) * layer) & (g->banks - 1)) << 11;
 }
 
+/* GFX10 rotates the pipe from one slice to the next of a thin surface in an XOR mode: slice n
+ * XORs its low four bits, reversed, into the pipe bits (8..11: 16 pipes, 256-byte interleave;
+ * addrlib's HwlComputeSlicePipeBankXor). Measured on the SW_64KB_R_X 3D textures of Little
+ * Nightmares' volumetric lightmap (slices 1..4 use 8, 4, 12, 2); only that case is applied. */
+static inline uint32_t std_slice_xor(uint32_t sw_mode, uint32_t slice) {
+    if (sw_mode != 27) return 0;
+    return (((slice & 1u) << 3) | ((slice & 2u) << 1) | ((slice & 4u) >> 1) | ((slice & 8u) >> 3)) << 8;
+}
+
 static inline uint32_t gcn_micro_offset(uint32_t sw_mode, uint32_t x, uint32_t y, uint32_t bpe) {
     uint32_t x0 = x & 1, x1 = (x >> 1) & 1, x2 = (x >> 2) & 1, y0 = y & 1, y1 = (y >> 1) & 1, y2 = (y >> 2) & 1, i;
     if (sw_mode == GCN_SW_1D_THIN || sw_mode == GCN_SW_2D_THIN) i = x0 | y0 << 1 | x1 << 2 | y1 << 3 | x2 << 4 | y2 << 5;

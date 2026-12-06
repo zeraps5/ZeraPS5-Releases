@@ -3,6 +3,7 @@
  * float frames; the host audio thread sums the queues. */
 #include "hle/audio_mix.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -31,6 +32,7 @@ static struct {
     bool stalled;      /* the host device stopped asking for sound: our clock paces the streams */
     uint64_t last_ns;  /* the last host callback */
     uint32_t underruns; /* since the last PS5C_LOG_AUDIO line */
+    uint64_t dropped;   /* frames dropped from full queues, same period */
     stream streams[MAX_STREAMS];
 } g_mix;
 
@@ -67,6 +69,24 @@ static void mix(void *user, float *out, uint32_t frames) {
         float a = out[k] < 0 ? -out[k] : out[k];
         if (a > peak) peak = a;
     }
+    { /* PS5C_AUDIO_RAW=<file>: what the host plays, as raw 16-bit stereo 48 kHz PCM (debugging aid) */
+        static int on = -1;
+        static FILE *f;
+        if (on < 0) {
+            const char *e = getenv("PS5C_AUDIO_RAW");
+            f = e ? fopen(e, "wb") : NULL;
+            on = f != NULL;
+        }
+        if (on) {
+            int16_t pcm[2 * 1024];
+            for (uint32_t k = 0; k < frames * 2;) {
+                uint32_t n = 0;
+                for (; n < PS5C_ARRAY_COUNT(pcm) && k < frames * 2; n++, k++) pcm[n] = (int16_t)((out[k] > 1.0f ? 1.0f : out[k] < -1.0f ? -1.0f : out[k]) * 32767.0f);
+                fwrite(pcm, sizeof(int16_t), n, f);
+            }
+            fflush(f);
+        }
+    }
     /* PS5C_NO_AUDIO=1: the host plays silence (the streams keep their pace, testing aid) */
     static int muted = -1;
     if (muted < 0) muted = getenv("PS5C_NO_AUDIO") && strcmp(getenv("PS5C_NO_AUDIO"), "0");
@@ -80,8 +100,10 @@ static void mix(void *user, float *out, uint32_t frames) {
         if (peak > window_peak) window_peak = peak;
         window_frames += frames;
         if (window_frames >= 5 * 48000) {
-            LOG_I(KERNEL, "audio: peak %.3f over 5 s, %u underruns", (double)window_peak, g_mix.underruns);
+            LOG_I(KERNEL, "audio: peak %.3f over 5 s, %u underruns, %llu frames dropped", (double)window_peak, g_mix.underruns,
+                  (unsigned long long)g_mix.dropped);
             g_mix.underruns = 0;
+            g_mix.dropped = 0;
             window_peak = 0.0f;
             window_frames = 0;
         }
@@ -205,6 +227,7 @@ void audio_mix_write(int id, const void *buf, uint32_t frames, uint32_t channels
         if (s->count == QUEUE_FRAMES) { /* full: the oldest frame goes */
             s->head = (s->head + 1) % QUEUE_FRAMES;
             s->count--;
+            g_mix.dropped++;
         }
         uint32_t at = (s->head + s->count) % QUEUE_FRAMES;
         s->queue[2 * at] = l * vol_l;
@@ -215,6 +238,7 @@ void audio_mix_write(int id, const void *buf, uint32_t frames, uint32_t channels
     while (s->count > QUEUE_KEEP_FRAMES) {
         s->head = (s->head + 1) % QUEUE_FRAMES;
         s->count--;
+        g_mix.dropped++;
     }
     pal_mutex_unlock(g_mix.lock);
 }

@@ -20,6 +20,10 @@ Sean Barrett / stb_truetype: leitura e desenho de fontes, MIT ou domínio
 público. The Noto Project Authors: fonte Noto Sans (data/fonts), SIL OFL 1.1.
 AMD, Copyright (c) 2007-2024 Advanced Micro Devices, Inc.: tabelas addrlib
 usadas em vk_texture_3d.h; permissão e aviso de garantia em licenses/.
+Linux amdgpu (Copyright 2019 Advanced Micro Devices, Inc.) e Mesa (Copyright
+2012 Advanced Micro Devices, Inc.; Copyright 2024 Valve Corporation): padrões
+de registradores gfx10 usados pelo libSceAgc (agc_regdefs_public.c), MIT;
+avisos e permissão em licenses/MIT-amdgpu-mesa.txt.
 MinGW-w64 / winpthreads contributors e Lockless Inc.: runtime de compilação.
 GCC runtime: avisos e exceção de runtime em licenses/.
 

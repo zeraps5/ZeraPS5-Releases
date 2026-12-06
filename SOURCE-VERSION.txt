@@ -1,8 +1,12 @@
-Public release: v0.1.1-b1216
-Version: 0.1.1+9823f93 (build 1216, 2026-11-26)
-Corresponding emulator source commit: 9823f93ad86adc21e06b51bb19fd7f9e92e47f9c
-Corresponding source archive: https://github.com/zeraps5/ZeraPS5-Releases/releases/download/v0.1.1-b1216/ZeraPS5-v0.1.1-b1216-win64-source.zip
-Source archive SHA-256: 5c2fa4018638a1283eb9618053f197bd707bcc3511de4496efde0cfecb70a411
-Windows archive SHA-256: 361127ba69b6b176bca17aed6c78d5b2ce3bb8ec3d625ab0aa52295a20030a97
+Public release: v0.1.1-b1238
+Version: 0.1.1+1784636 (build 1238, 2026-12-05)
+Corresponding emulator source commit: 3f4487a02ee53e571feb8dd2d6f6b9671b6f8e58
+Packaging commit: 17846363a5c72ebbe4ff28464b27a398a462442a
+Corresponding source archive: https://github.com/zeraps5/ZeraPS5-Releases/releases/download/v0.1.1-b1238/ZeraPS5-v0.1.1-b1238-win64-source.zip
+Source archive SHA-256: 13ffdb35a049124a0d759e3723ff6524135a53aad2955cd6ed492d6833d05a93
+Windows archive SHA-256: 94e2387a211453e24f6a6982dc04064cf6da7c7f3f6f87634d621db45d16e758
 
-The release tag identifies the tested emulator source.
+The public tag contains the exact corresponding source snapshot.
+
+commit=17846363a5c72ebbe4ff28464b27a398a462442a
+build=1238

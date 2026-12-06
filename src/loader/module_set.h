@@ -95,6 +95,8 @@ lib_policy module_set_get_policy(const module_set *ms, const char *library);
 bool module_set_library_is_lle(const module_set *ms, const char *library);
 
 import_resolution module_set_resolve(const module_set *ms, const char *library, uint64_t nid);
+/* An empty import list is not evidence of coverage for a needed library. */
+bool module_set_hle_covers_imports(const module_set *ms, const char *library);
 
 const char *lib_policy_name(lib_policy p);
 const char *provider_kind_name(provider_kind k);

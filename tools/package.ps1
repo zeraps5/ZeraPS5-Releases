@@ -66,7 +66,7 @@ Copy-Item -LiteralPath "$root/dist/LEIA-ME-games.txt" -Destination "$stage/games
 # Real corresponding sources, without Git administration, historical reports,
 # local builds, dumps, private maps, saves or machine configurations.
 $source=Join-Path $stage 'sources/ZeraPS5-source.zip'
-$allowed=@('CMakeLists.txt','.gitattributes','.clang-format','LICENSE','README.md','CHANGELOG.md','COMPATIBILIDADE.md','cmake','data','dist','frontends','include','src','tests','tools','third_party/vulkan','third_party/stb')
+$allowed=@('CMakeLists.txt','.gitattributes','.clang-format','LICENSE','README.md','CHANGELOG.md','COMPATIBILIDADE.md','docs/agc-registradores-publicos.md','cmake','data','dist','frontends','include','src','tests','tools','third_party/vulkan','third_party/stb')
 & git archive --format=zip "--output=$source" HEAD -- @allowed
 if($LASTEXITCODE){throw 'Source archive failed'}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -80,6 +80,8 @@ $ff=Join-Path $root 'third_party/ffmpeg/ffmpeg-7.1.2.tar.xz'
 if((Get-FileHash -LiteralPath $ff -Algorithm SHA256).Hash.ToLower() -ne '089bc60fb59d6aecc5d994ff530fd0dcb3ee39aa55867849a2bbc4e555f9c304'){throw 'FFmpeg source checksum mismatch'}
 Copy-Item -LiteralPath $ff -Destination "$stage/sources"
 # Provide relinkable emulator objects as well as source for the static LGPL library.
+$ffmpegBuild=(Select-String -LiteralPath (Join-Path $BuildDir 'CMakeCache.txt') -Pattern '^PS5C_FFMPEG_DIR:PATH=(.+)$').Matches[0].Groups[1].Value.Trim()
+if(-not $ffmpegBuild){throw 'FFmpeg build path not found'}
 $kit=Join-Path $OutputDir 'relink-kit'
 if(Test-Path -LiteralPath $kit){throw 'Relink staging directory already exists'}
 New-Item -ItemType Directory -Path $kit | Out-Null
@@ -88,9 +90,20 @@ foreach($obj in $objects){$rel=$obj.FullName.Substring($BuildDir.Length+1);$to=J
 foreach($lib in @('libps5c_base.a','libps5c_pal.a','libps5c_core.a')){Copy-Item -LiteralPath (Join-Path $BuildDir $lib) -Destination $kit}
 foreach($target in @('ps5c','zeraps5')){
     $to=Join-Path $kit "CMakeFiles/$target.dir";New-Item -ItemType Directory -Force $to | Out-Null
-    (Get-Content -LiteralPath "$BuildDir/CMakeFiles/$target.dir/link.txt" -Raw).Replace($root.Replace('\','/'),'<SOURCE>').Replace($BuildDir.Replace('\','/'),'<BUILD>') | Set-Content -LiteralPath "$to/link.txt" -Encoding UTF8
+    foreach($linkFile in @('link.txt','objects1.rsp','linkLibs.rsp')){
+        $text=Get-Content -LiteralPath "$BuildDir/CMakeFiles/$target.dir/$linkFile" -Raw
+        foreach($dir in @(@($root,'<SOURCE>'),@($BuildDir,'<BUILD>'),@($ffmpegBuild,'<FFMPEG>'))){
+            $text=$text.Replace($dir[0].Replace([char]92,[char]47),$dir[1]).Replace($dir[0],$dir[1])
+        }
+        $text | Set-Content -LiteralPath "$to/$linkFile" -Encoding utf8NoBOM
+    }
 }
-Copy-Item -LiteralPath "$root/dist/docs/RECOMPILAR.txt" -Destination $kit
+Add-Content -LiteralPath "$stage/docs/RECOMPILAR.txt" -Encoding UTF8 -Value @(
+    'Substitua <FFMPEG> nos arquivos linkLibs.rsp pela pasta do build FFmpeg que contém lib/.',
+    'Da raiz do ZIP de religação: cmake -E cmake_link_script CMakeFiles/ps5c.dir/link.txt',
+    'Repita com CMakeFiles/zeraps5.dir/link.txt para o launcher.'
+)
+Copy-Item -LiteralPath "$stage/docs/RECOMPILAR.txt" -Destination $kit
 Compress-Archive -Path "$kit/*" -DestinationPath "$stage/sources/ZeraPS5-relink-objects.zip"
 # The kit is private staging, resolved and verified inside OutputDir before deletion.
 if(-not ([IO.Path]::GetFullPath($kit)).StartsWith($OutputDir+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Unsafe staging path'}

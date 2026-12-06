@@ -209,6 +209,8 @@ add_library(ps5c_core STATIC
     src/hle/lib_ult.c
     src/hle/lib_platform.c
     src/hle/lib_psml.c
+    src/hle/lib_agc.c
+    src/hle/agc_regdefs_public.c
     src/hle/lib_json2.c
     src/hle/lib_rtc.c
     src/hle/addcont.c
@@ -443,7 +445,7 @@ if(PS5C_BUILD_TESTS)
             WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/fixtures/bundled-assets" TIMEOUT 45)
     endif()
 
-    foreach(t writeback_merge uniform_layout spv_prologue spv_intern descriptor_plan avplayer_timing base pal loader mem mem_access exfat vertex_ranges texture_layout texture_tiling texture_3d resident_mips sparse_plan ngg_group image_views color_target dcc_sample fill_clear htile_clear shader_resinfo shader_options shader_corpus shader_gaps shader_inputs shader_lod shader_mip shader_half shader_half_sdwa shader_masks shader_dpp8 shader_gds shader_gather_compare compute_dispatch buffer_pairs shader_resources store_range sbuffer audio_out ajm_resample agc_suspend agc_queues gpu_waits kernel_memory resource_limits runtime_faults thread_start thread_cancel kernel_pipe kernel_cwd libc_internal libc_callbacks process_params pad_script pad_motion mesh_indices program_storage playgo apr_events net_loopback acm snapshot_refresh shader_fp16_overflow shader_isa shader_isa_coverage json2 crypto png_decode rtc stencil_state overlay packed_formats shader_structured font_raster gcn ue_scale)
+    foreach(t agc_regdefs_public writeback_merge uniform_layout spv_prologue spv_intern descriptor_plan avplayer_timing base pal loader mem mem_access exfat vertex_ranges texture_layout texture_tiling texture_3d resident_mips sparse_plan ngg_group image_views color_target dcc_sample fill_clear htile_clear shader_resinfo shader_options shader_corpus shader_gaps shader_inputs shader_lod shader_mip shader_half shader_half_sdwa shader_masks shader_dpp8 shader_gds shader_gather_compare shader_gather_select compute_dispatch buffer_pairs shader_resources store_range sbuffer audio_out ajm_resample agc_suspend agc_queues gpu_waits kernel_memory resource_limits runtime_faults thread_start thread_cancel kernel_pipe kernel_cwd libc_internal libc_callbacks process_params pad_script pad_motion mesh_indices program_storage playgo apr_events kernel_apr_commands net_loopback acm snapshot_refresh shader_fp16_overflow shader_isa shader_isa_coverage json2 crypto png_decode rtc stencil_state overlay packed_formats shader_structured font_raster gcn ue_scale)
         add_executable(test_${t} tests/unit/test_${t}.c)
         target_link_libraries(test_${t} PRIVATE ps5c_test_support)
         ps5c_target_defaults(test_${t})
@@ -792,6 +794,12 @@ if(PS5C_BUILD_TESTS)
     ps5c_guest_host(test_pixel_interlock)
     add_test(NAME pixel_interlock COMMAND test_pixel_interlock)
     set_tests_properties(agc_suspend PROPERTIES TIMEOUT 15 ENVIRONMENT "PS5C_WAIT_SUSPEND_POINT=1")
+    add_executable(test_agc_init_public tests/unit/test_agc_init_public.c)
+    target_link_libraries(test_agc_init_public PRIVATE ps5c_test_support)
+    ps5c_target_defaults(test_agc_init_public)
+    ps5c_guest_host(test_agc_init_public)
+    add_test(NAME agc_init_public COMMAND test_agc_init_public)
+    set_tests_properties(agc_init_public PROPERTIES TIMEOUT 15 ENVIRONMENT "PS5C_WAIT_SUSPEND_POINT=1;PS5C_CP_WAITS=1")
     add_test(NAME agc_suspend_resumable COMMAND test_agc_suspend)
     set_tests_properties(agc_suspend_resumable agc_queues PROPERTIES TIMEOUT 15 ENVIRONMENT "PS5C_WAIT_SUSPEND_POINT=1;PS5C_CP_WAITS=1")
     # Exercise the real cross-queue dependency with automatic GTA selection,

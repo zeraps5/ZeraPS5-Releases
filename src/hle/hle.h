@@ -145,10 +145,22 @@ void hle_register_fiber(void);
 void hle_register_ult(void);
 void hle_register_platform(void);
 void hle_register_psml(void);
+void hle_register_agc(void);
 /* sceKernelIsTrinityMode(): the game runs in PS5 Pro mode (lib_kernel.c) */
 bool hle_kernel_trinity_mode(void);
 /* The executable's SDK version (procparam), as sceKernelGetCompiledSdkVersion reports it */
 uint32_t hle_kernel_compiled_sdk_version(hle_call *c);
+/* libSceAgcDriver packets, for the libSceAgc HLE: write at *cursor_addr (a guest u32 *) and advance it */
+/* libSceAgcDriver entry points the libSceAgc HLE calls as the console library does */
+int32_t hle_agc_driver_reserved_dmem(hle_call *c, guest_addr *addr, uint32_t *size);
+int32_t hle_agc_driver_submit_acb(hle_call *c, uint32_t queue, guest_addr addr, uint32_t dwords);
+int32_t hle_agc_driver_suspend_point(hle_call *c, guest_addr addr, uint32_t dwords, guest_addr status);
+uint32_t hle_agc_driver_flip_packet_dwords(void);
+int32_t hle_agc_driver_set_flip(hle_call *c, guest_addr cursor_addr, uint32_t dwords, uint32_t handle, uint32_t index,
+                                uint32_t mode, uint64_t arg);
+uint32_t hle_agc_driver_wait_rendering_packet_dwords(void);
+int32_t hle_agc_driver_wait_until_safe_for_rendering(hle_call *c, guest_addr cursor_addr, uint32_t dwords,
+                                                     uint32_t handle, uint32_t index);
 void hle_register_json2(void);
 void hle_register_rtc(void);
 void hle_register_net_offline(void);

@@ -48,6 +48,9 @@ void x64_compat_patch(gmem *mem, const char *module, guest_addr code, uint64_t s
 
 /* An illegal instruction: true when it was one of ours (info updated). */
 bool x64_compat_fault(pal_fault_info *info);
+/* Counts one instruction emulated on a fault (`what` names it) and logs the count at 1, 1000,
+ * 10000, 100000 and every million, so the log's timestamps show how often it runs. */
+void x64_compat_count(const char *what, uint64_t *counter);
 
 /* Decoded instruction (exposed for tests). */
 typedef struct x64_insn {

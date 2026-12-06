@@ -603,6 +603,26 @@ static void ngs_rack_get_voice_handle(hle_call *c) {
     hle_ret_s32(c, h ? 0 : r ? NGS2_ERR_INVALID_VOICE_INDEX : NGS2_ERR_INVALID_RACK_HANDLE);
 }
 
+/* int sceNgs2VoiceGetOwner(SceNgs2Handle voice, SceNgs2Handle *rack, uint32_t *index): the rack
+ * and the voice's index in it (Ys IX asks; the stub left both outputs as they were) */
+static void ngs_voice_get_owner(hle_call *c) {
+    guest_addr rack_out = hle_arg_ptr(c, 1), index_out = hle_arg_ptr(c, 2);
+    pal_mutex_lock(g_ngs.lock);
+    ngs_voice *v = find_voice(hle_arg(c, 0));
+    guest_addr rack = v ? v->rack->handle : 0;
+    uint32_t index = v ? v->index : 0;
+    pal_mutex_unlock(g_ngs.lock);
+    if (!v) {
+        hle_ret_s32(c, NGS2_ERR_INVALID_VOICE_HANDLE);
+        return;
+    }
+    if (!rack_out || !index_out || !gmem_write_u64(c->mem, rack_out, rack) || !gmem_write(c->mem, index_out, &index, 4)) {
+        hle_ret_s32(c, NGS2_ERR_INVALID_OUT_ADDRESS);
+        return;
+    }
+    hle_ret_s32(c, 0);
+}
+
 static void ngs_ok(hle_call *c) { hle_ret_s32(c, 0); }
 
 /* int sceNgs2RackResetOption(uint32_t rack_id, option *out): the header part */
@@ -839,6 +859,13 @@ static void render_sampler(hle_call *c, ngs_voice *v, uint32_t grain, uint32_t r
     }
     v->starved = false;
 end:
+    if (v->starved && (v->block_count || v->accepts_blocks)) { /* a streaming voice ran dry mid-grain: a gap */
+        static uint64_t gaps;
+        uint64_t n = __atomic_add_fetch(&gaps, 1, __ATOMIC_RELAXED);
+        if (n == 1 || n == 10 || n == 100 || n == 1000 || !(n % 10000))
+            LOG_I(HLE, "ngs2: %llu grains with a streaming voice out of data (voice %u, %u blocks queued)",
+                  (unsigned long long)n, v->index, v->block_count);
+    }
     /* a voice that ran out of data and takes no more blocks is done */
     if (v->starved && !v->block_count && !v->accepts_blocks) v->state = ST_EMPTY;
 }
@@ -1374,6 +1401,20 @@ static void add_blocks(hle_call *c, ngs_voice *v, guest_addr param) {
         if (fc[0] & 2) b.repeats = b.skip = b.samples = 0;
         if (!(fc[0] & 2) && !b.samples && !b.size) continue;
         if (v->wave_type != WAVE_ATRAC9 && !b.samples) continue;
+        if (v->wave_type != WAVE_ATRAC9 && b.size && v->channels) {
+            /* a PCM block plays no more frames than its data holds: Ys IX queues
+             * 8-channel float blocks of 2400 frames that claim 4800 samples, and
+             * the rest would read the heap behind them (a click every block) */
+            uint64_t frames = b.size / ((uint64_t)v->channels * (v->wave_type == WAVE_FLOAT ? 4 : 2));
+            if ((uint64_t)b.skip + b.samples > frames) {
+                static bool warned;
+                if (!warned) LOG_I(HLE, "ngs2: a block claims %u samples but its data holds %llu frames: playing those", b.samples,
+                                   (unsigned long long)frames);
+                warned = true;
+                b.samples = frames > b.skip ? (uint32_t)(frames - b.skip) : 0;
+                if (!b.samples) continue;
+            }
+        }
         if (v->block_count == MAX_BLOCKS) break;
         v->blocks[v->block_count++] = b;
     }
@@ -1843,6 +1884,7 @@ static const hle_export k_exports[] = {
     HLE_FUNC_ENTRY(N, "sceNgs2RackCreateWithAllocator", ngs_rack_create_with_allocator),
     HLE_FUNC_ENTRY(N, "sceNgs2RackDestroy", ngs_rack_destroy),
     HLE_FUNC_ENTRY(N, "sceNgs2RackGetVoiceHandle", ngs_rack_get_voice_handle),
+    HLE_FUNC_ENTRY(N, "sceNgs2VoiceGetOwner", ngs_voice_get_owner),
     HLE_FUNC_ENTRY(N, "sceNgs2RackLock", ngs_ok),
     HLE_FUNC_ENTRY(N, "sceNgs2RackUnlock", ngs_ok),
     HLE_FUNC_ENTRY(N, "sceNgs2VoiceControl", ngs_voice_control),

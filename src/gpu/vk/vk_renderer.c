@@ -3781,6 +3781,14 @@ renderer *renderer_create(pal_window *window, gmem *mem) {
     create_swapchain(r); /* may fail while minimized: retried at present */
     /* a slow swapchain: the window on a display another GPU drives (testers' reports) */
     LOG_I(GPU, "renderer ready: device %.0f ms, swapchain %.0f ms", (double)(t1 - t0) / 1e6, (double)(pal_time_ns() - t1) / 1e6);
+    /* The Intel Windows driver keeps a shader cache of its own per executable (at most 512 MiB,
+     * in %USERPROFILE%\AppData\LocalLow\Intel\ShaderCache) and unpacks all of it at instance or
+     * device creation: a full one took ~20 s here instead of ~1 s (Iris Xe, 28/11/2026), and
+     * runs that started the driver while a game was running faulted at random inside it. */
+    if (r->props.vendorID == 0x8086 && t1 - t0 > 5000000000ull)
+        LOG_W(GPU, "the Intel driver took %.0f s to start: its shader cache (AppData\\LocalLow\\Intel\\ShaderCache) "
+                   "may be full; clearing it makes the start fast again",
+              (double)(t1 - t0) / 1e9);
     pal_window_set_external_present(window, true);
     return r;
 }
