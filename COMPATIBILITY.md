@@ -1,14 +1,23 @@
 # Game compatibility and tested builds
 
-**Current public release [b1216](https://github.com/zeraps5/ZeraPS5-Releases/releases/tag/v0.1.1-b1216) · Game records reviewed 25 November 2026.**
+**Current public release [v0.1.1-b1238](https://github.com/zeraps5/ZeraPS5-Releases/releases/tag/v0.1.1-b1238) · Latest game tests 5 December 2026.**
 
-**Thirteen Intel Iris Xe development records were added on 25 November.** They document startup, title screens or menus in the observed sessions.
-
-The [b1216 release notes](https://github.com/zeraps5/ZeraPS5-Releases/releases/tag/v0.1.1-b1216) describe code and automated validation. Game sessions retain their original scopes and setups. [Earlier b984 release validation](docs/release-candidate-b984.md).
+[b1238 startup tests with built-in AGC](#b1238-startup-tests-with-built-in-agc) cover KAGE and Little Nightmares Enhanced Edition on RTX 5060 Ti. The [release notes](https://github.com/zeraps5/ZeraPS5-Releases/releases/tag/v0.1.1-b1238) describe the rendering and automated validation.
 
 [Gameplay](#gameplay-records) · [Scenes](#scene-progress) · [Menus](#menus-and-title-screens) · [Startup](#opening-and-startup-records) · [PS4](#experimental-ps4-records) · [28-session RTX follow-up](#latest-rtx-startup-survey) · [Report a result](CONTRIBUTING.md#compatibility-reports)
 
 Gameplay means player-controlled progress in the tested section. FPS applies to the named hardware, scene and settings. Menus, videos and demonstrations are recorded separately. Earlier milestones remain visible alongside later checks when profiles or test scope differ.
+
+## b1238 startup tests with built-in AGC
+
+Windows x64 · RTX 5060 Ti · Vulkan · build b1238 on 5 December 2026. Each test ran in an isolated installation with `system/modules` empty. The built-in AGC was selected explicitly to exclude any external copy, including one embedded in the Little Nightmares test package.
+
+| Game / title ID | Latest tested build | Stage reached | Observed result |
+| --- | --- | --- | --- |
+| KAGE: Shadow of the Ninja / PPSA20450 | b1238 | Title and opening sequence | The title prompt and opening sequence rendered during an 80-second startup run. |
+| Little Nightmares Enhanced Edition / PPSA10737 | b1238 | Title | Publisher logos and the title prompt rendered during a 100-second startup run. |
+
+The startup runs ended at their planned time limits. The gameplay and Intel Iris Xe records below retain their original hardware, build and scope.
 
 ## Older CPU test
 
@@ -30,7 +39,7 @@ ZeraPS5 detects the host CPU features automatically. When loading game code, it 
 | Dragon Ball: Sparking! ZERO / PPSA15211 | Core i5-1235U / Intel Iris Xe | 2026-11-01 developer assessment; per-run build not recorded | Gameplay / combat | Combat reached; image remains dark. |
 | Fatal Frame / Project Zero: Maiden of Black Water / PPSA04333 | Ryzen 7 5700G / RTX 5060 Ti 16 GB | Latest RTX startup: b837 · `913a5ec` · 2026-11-06<br>Result below: b756 · `1c4893f` · 2026-11-02 | Gameplay / camera tutorial | Miu Hinasaki's prologue camera tutorial; dialogue and camera respond. Very dark scene. The later b837 survey reached the prologue tutorial but did not verify analog control in that run. RTX startup follow-up: In-game tutorial ([survey details](#latest-rtx-startup-survey)). |
 | Grand Theft Auto V / PPSA04263 | Ryzen 7 5700G / RTX 5060 Ti 16 GB / 32 GB RAM | b974 · `675cb09` · 2026-11-15 | Gameplay / bank prologue | Bank room, characters and radar render; scripted forward movement responds in the 842-second session. About 3–5 FPS in the final observation window. Longer play and transitions remain outside this run. |
-| KAGE: Shadow of The Ninja / PPSA20450 | Core i5-1235U / Intel Iris Xe | Latest RTX startup: b837 · `913a5ec` · 2026-11-06<br>Result below: 2026-11-01 developer record; per-run build not recorded | Gameplay | Stage 1 is reported playable and rendered correctly in the updated developer record. The older triangular-black-area note is superseded for this Intel record. RTX startup follow-up: Title ([survey details](#latest-rtx-startup-survey)). |
+| KAGE: Shadow of The Ninja / PPSA20450 | Core i5-1235U / Intel Iris Xe | [Latest RTX startup: b1238](#b1238-startup-tests-with-built-in-agc) · 2026-12-05<br>Result below: 2026-11-01 developer record; per-run build not recorded | Gameplay | Stage 1 is reported playable and rendered correctly in the updated developer record. The older triangular-black-area note is superseded for this Intel record. RTX startup follow-up: title and opening sequence ([b1238 startup test](#b1238-startup-tests-with-built-in-agc)). |
 | Minecraft / PPSA17221 | Ryzen 7 5700G / RTX 5060 Ti 16 GB / 32 GB RAM | b974 · `675cb09` · 2026-11-15 | Gameplay | World, HUD, movement/camera and day/night transition in the 601-second run. Settled windows about 9 FPS, also observed in the retested public b898; no measured percentage gain. |
 | New Joe & Mac: Caveman Ninja / PPSA02801 | Core i5-1235U / Intel Iris Xe | 2026-11-01 developer record; menu correction recorded in `1eebf77` | Playable segment | About 60 FPS reported. The updated developer record says all menu-item text is visible. Full-game completion was not assessed. |
 | No Man's Sky / PPSA02110 | Ryzen 7 5700G / RTX 5060 Ti 16 GB | 2026-10-28 development run; per-run build not recorded | Planet / inventory | Planet and inventory rendered at very low speed with texture/lighting defects. The Intel record covers menus, mode selection and the galaxy sequence. |
@@ -85,7 +94,7 @@ ZeraPS5 detects the host CPU features automatically. When loading game code, it 
 | Hello Kitty Island Adventure / PPSA18176 | Core i5-1235U / Intel Iris Xe | Latest RTX startup: b837 · `913a5ec` · 2026-11-06<br>Result below: `d9d6194` · 2026-11-06 | Title | Backported game copy with a decrypted executable folder. RTX b837 separately reached New Game/save selection. RTX startup follow-up: Main menu ([survey details](#latest-rtx-startup-survey)). |
 | Jurassic Park Classic Games Collection / PPSA17217 | Core i5-1235U / Intel Iris Xe | Latest RTX startup: b837 · `913a5ec` · 2026-11-06<br>Result below: `d9d6194` · 2026-11-06 | Title | Opening video and PRESS X TO START, about 40 FPS. RTX b837 survey separately reached game selection/preview. RTX startup follow-up: Game selection ([survey details](#latest-rtx-startup-survey)). |
 | LEGO Bricktales / PPSA07430 | Core i5-1235U / Intel Iris Xe | 2026-11-01 developer assessment; per-run build not recorded | Menu | 4K output reported for the menu; gameplay/FPS were not measured in this record. |
-| Little Nightmares Enhanced Edition / — | Core i5-1235U / Intel Iris Xe | Developer record updated 2026-11-01; per-run build not recorded | Title | About 3.5–4 FPS, GPU-limited. Ray-tracing paths are experimental opt-ins. Separate from the original Little Nightmares entry. |
+| Little Nightmares Enhanced Edition / PPSA10737 | Core i5-1235U / Intel Iris Xe | [Latest RTX startup: b1238](#b1238-startup-tests-with-built-in-agc) · 2026-12-05<br>Intel developer record updated 2026-11-01; per-run build not recorded | Title | About 3.5–4 FPS, GPU-limited. Ray-tracing paths are experimental opt-ins. Separate from the original Little Nightmares entry. |
 | Peppa Pig / PPSA03706 | Core i5-1235U / Intel Iris Xe | b571 video change; developer assessment · 2026-11-01 | Menus / opening videos | Opening videos play in the developer record; per-run build of the later assessment was not supplied. |
 | Poppy Playtime: Chapter 2 / PPSA21631 | Core i5-1235U / Intel Iris Xe | b893 · `bbecd5a` · 2026-11-10 | Main menu | Portuguese Play/Settings menu, about 7–12 FPS. |
 | R-Type Delta HD Boosted / PPSA26414 | Ryzen 7 5700G / RTX 5060 Ti 16 GB | b897 · `a1e7371` · 2026-11-10 | Title / 3D demonstration | About 45 FPS near the end of the demonstration. Opening geometry/color defects; the demonstration is not a player-controlled gameplay result. |
